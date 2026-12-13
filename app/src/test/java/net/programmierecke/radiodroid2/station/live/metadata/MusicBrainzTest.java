@@ -75,4 +75,28 @@ public class MusicBrainzTest {
             assertTrue(MusicBrainz.matches(parts[0], parts[1], parts[0], parts[1]));
         }
     }
+
+    @Test public void punctuationVariantsAndPlainTitles() {
+        assertEquals("Hey Ya", MusicBrainz.plainTitle("Hey Ya!"));
+        assertTrue(MusicBrainz.matches("Outkast", "Hey Ya!", "OutKast", "Hey Ya"));
+        assertTrue(MusicBrainz.matches("Kiss", "I Was Made For Lovin' You",
+                "KISS", "I Was Made for Lovin’ You"));
+        assertTrue(MusicBrainz.matches("Oasis", "Wonderwall", "Oasis", "Wonderwall"));
+        assertFalse(MusicBrainz.matches("Oasis", "Wonderwall", "Another Band", "Wonderwall"));
+    }
+
+    @Test public void retriesRespectCooldownAndHaveAnEnd() {
+        assertEquals(10000L, TrackMetadataSearcher.retryDelay(0, 0));
+        assertEquals(30000L, TrackMetadataSearcher.retryDelay(1, 1000));
+        assertEquals(60000L, TrackMetadataSearcher.retryDelay(2, 0));
+        assertEquals(90000L, TrackMetadataSearcher.retryDelay(0, 90000));
+        assertEquals(-1L, TrackMetadataSearcher.retryDelay(3, 0));
+    }
+
+    @Test public void retryChecksNewPressingsAndCanRetrySmallSets() {
+        List<String> releases = Arrays.asList("a","b","c","d","e","f","g");
+        assertEquals(Arrays.asList("f","g","a","b","c"), MusicBrainz.window(releases, 1));
+        assertEquals(Arrays.asList("a"), MusicBrainz.window(Arrays.asList("a"), 2));
+        assertTrue(MusicBrainz.window(java.util.Collections.emptyList(), 0).isEmpty());
+    }
 }

@@ -140,6 +140,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
         final int generation = coverGeneration;
         ((RadioDroidApp) getApplication()).getTrackMetadataSearcher()
                 .fetchTrackMetadata(key, info.getArtist(), info.getTrack(), new TrackMetadataCallback() {
+                    @Override public boolean isActive() { return generation == coverGeneration; }
                     @Override public void onFailure(FailureType failure) {
                         // Keep the station image.
                     }

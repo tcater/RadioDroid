@@ -15,6 +15,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '11'
+      - name: Restore optional personal debug signing key
+        env:
+          SIGNING_KEY: ${{ secrets.RADIODROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            umask 077
+            mkdir -p "$HOME/.android"
+            printf '%s' "$SIGNING_KEY" | base64 --decode > "$HOME/.android/debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+          else
+            echo "::warning::No signing secret configured. This build uses a temporary debug key."
+          fi
       - run: bash gradlew :app:assemblePlayDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:

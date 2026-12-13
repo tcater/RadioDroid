@@ -114,7 +114,7 @@ public class RadioDroidApp extends MultiDexApplication {
 
         castHandler = new CastHandler();
 
-        trackMetadataSearcher = new TrackMetadataSearcher(httpClient);
+        trackMetadataSearcher = new TrackMetadataSearcher(httpClient, getSharedPreferences("cover_urls", MODE_PRIVATE));
 
         recordingsManager.updateRecordingsList();
     }

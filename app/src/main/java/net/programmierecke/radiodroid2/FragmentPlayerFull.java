@@ -599,6 +599,7 @@ public class FragmentPlayerFull extends Fragment {
         }
 
         void cancel() { owner.clear(); }
+        @Override public boolean isActive() { return owner.get() != null; }
 
         @Override public void onFailure(@NonNull FailureType failure) {
             // The station icon is already displayed.

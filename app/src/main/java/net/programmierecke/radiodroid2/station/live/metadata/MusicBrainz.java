@@ -20,7 +20,22 @@ import okhttp3.Response;
 
 final class MusicBrainz {
     private final OkHttpClient client;
-    private long nextRequest;
+    private volatile long nextRequest;
+
+    long waitMillis() {
+        return Math.max(0, nextRequest - System.nanoTime() / 1000000L);
+    }
+
+    static String plainTitle(String title) {
+        return title.replaceAll("['’‘ʼ]", "").replaceAll("[!?.,:;]+", " ").trim().replaceAll(" +", " ");
+    }
+
+    static List<String> window(List<String> urls, int attempt) {
+        int count = Math.min(5, urls.size());
+        List<String> selected = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) selected.add(urls.get((attempt * count + i) % urls.size()));
+        return selected;
+    }
 
     MusicBrainz(OkHttpClient client) {
         this.client = client;
@@ -44,22 +59,31 @@ final class MusicBrainz {
         if (!results.isEmpty()) return results;
         // Search a shorter phrase for collaborations or omitted subtitles. Still validate both fields.
         String lead = leadArtist(artist);
-        String shortTrack = shortTitle(cleaned).replace(".", "");
+        String shortTrack = plainTitle(shortTitle(cleaned));
         if (shortTrack.isEmpty() || (lead.equals(artist) && cleaned.equals(shortTrack))) return results;
         return search(artist, track, searchUrl(lead, shortTrack));
     }
 
     private List<String> search(String artist, String track, HttpUrl query) throws IOException, InterruptedException {
-        long delay = nextRequest - System.nanoTime() / 1000000L;
-        if (delay > 1100) return Collections.emptyList();
+        long delay = waitMillis();
+        if (delay > 1100) throw new IOException("MusicBrainz cooldown");
         if (delay > 0) Thread.sleep(delay);
         Request request = new Request.Builder().url(query).build();
         nextRequest = System.nanoTime() / 1000000L + 1100;
         try (Response response = client.newCall(request).execute()) {
             if (response.code() == 429 || response.code() == 503) {
-                nextRequest = System.nanoTime() / 1000000L + 60000;
+                long seconds = 60;
+                try {
+                    seconds = Math.max(seconds, Long.parseLong(response.header("Retry-After", "60")));
+                } catch (NumberFormatException ignored) {
+                    // Use a minute if the server supplied a date instead of a delay.
+                }
+                nextRequest = System.nanoTime() / 1000000L + Math.min(seconds, 86400) * 1000L;
             }
-            if (!response.isSuccessful() || response.body() == null) return Collections.emptyList();
+            if (!response.isSuccessful() || response.body() == null) {
+                android.util.Log.d("RadioDroidArt", "MusicBrainz HTTP " + response.code());
+                throw new IOException("MusicBrainz unavailable");
+            }
             return candidates(response.body().string(), artist, track);
         }
     }
@@ -151,6 +175,6 @@ final class MusicBrainz {
         preferred.addAll(albums);
         preferred.addAll(others);
         List<String> urls = new ArrayList<>(preferred);
-        return urls.subList(0, Math.min(5, urls.size()));
+        return urls.subList(0, Math.min(20, urls.size()));
     }
 }
