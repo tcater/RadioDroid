@@ -99,6 +99,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix ".auto"
+            resValue "string", "auto_test_label", "RadioDroid Auto"
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
