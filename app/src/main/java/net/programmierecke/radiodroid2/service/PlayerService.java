@@ -1315,6 +1315,10 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
     @Override
     public void foundLiveStreamInfo(final StreamLiveInfo liveInfo) {
+        if (android.os.Looper.myLooper() != getMainLooper()) {
+            handler.post(() -> foundLiveStreamInfo(liveInfo));
+            return;
+        }
         StreamLiveInfo oldLiveInfo = this.liveInfo;
         this.liveInfo = liveInfo;
 

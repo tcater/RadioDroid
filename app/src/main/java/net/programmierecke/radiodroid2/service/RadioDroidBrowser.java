@@ -1,23 +1,15 @@
 package net.programmierecke.radiodroid2.service;
 
-import android.content.ContentResolver;
 import static androidx.media.utils.MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_BROWSABLE;
 import static androidx.media.utils.MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_PLAYABLE;
 import static androidx.media.utils.MediaConstants.DESCRIPTION_EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM;
 import static androidx.media.utils.MediaConstants.DESCRIPTION_EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM;
-import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Resources;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.os.AsyncTask;
 import android.os.Bundle;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaDescriptionCompat;
-import android.support.v4.media.MediaMetadataCompat;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -25,25 +17,14 @@ import androidx.annotation.Nullable;
 import androidx.media.MediaBrowserServiceCompat;
 import androidx.preference.PreferenceManager;
 
-import com.squareup.picasso.Picasso;
-import com.squareup.picasso.Target;
 
 import net.programmierecke.radiodroid2.R;
 import net.programmierecke.radiodroid2.RadioDroidApp;
-import net.programmierecke.radiodroid2.Utils;
 import net.programmierecke.radiodroid2.station.DataRadioStation;
 
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
-import jp.wasabeef.picasso.transformations.CropCircleTransformation;
-import jp.wasabeef.picasso.transformations.CropSquareTransformation;
-import jp.wasabeef.picasso.transformations.RoundedCornersTransformation;
 
 import static net.programmierecke.radiodroid2.Utils.resourceToUri;
 
@@ -58,130 +39,7 @@ public class RadioDroidBrowser {
 
     private static final char LEAF_SEPARATOR = '|';
 
-    private static final int IMAGE_LOAD_TIMEOUT_MS = 2000;
-
-    private RadioDroidApp radioDroidApp;
-
-    private Map<String, DataRadioStation> stationIdToStation = new HashMap<>();
-
-    private static class RetrieveStationsIconAndSendResult extends AsyncTask<Void, Void, Void> {
-        private MediaBrowserServiceCompat.Result<List<MediaBrowserCompat.MediaItem>> result;
-        private List<DataRadioStation> stations;
-        private WeakReference<Context> contextRef;
-
-        private Map<String, Bitmap> stationIdToIcon = new HashMap<>();
-        private CountDownLatch countDownLatch;
-        private  Resources resources;
-        // Picasso stores weak references to targets
-        List<Target> imageLoadTargets = new ArrayList<>();
-
-        RetrieveStationsIconAndSendResult(MediaBrowserServiceCompat.Result<List<MediaBrowserCompat.MediaItem>> result, List<DataRadioStation> stations, Context context) {
-            this.result = result;
-            this.stations = stations;
-            this.contextRef = new WeakReference<>(context);
-            resources = context.getApplicationContext().getResources();
-        }
-
-        @Override
-        protected void onPreExecute() {
-            countDownLatch = new CountDownLatch(stations.size());
-
-            for (final DataRadioStation station : stations) {
-                Context context = contextRef.get();
-                if (context == null) {
-                    break;
-                }
-
-                Target imageLoadTarget = new Target() {
-                    @Override
-                    public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
-                        stationIdToIcon.put(station.StationUuid, bitmap);
-                        countDownLatch.countDown();
-                    }
-
-                    @Override
-                    public void onBitmapFailed(Exception e, Drawable errorDrawable) {
-                        onBitmapLoaded(((BitmapDrawable) errorDrawable).getBitmap(), null);
-                        countDownLatch.countDown();
-                    }
-
-                    @Override
-                    public void onPrepareLoad(Drawable placeHolderDrawable) {
-
-                    }
-                };
-                imageLoadTargets.add(imageLoadTarget);
-
-                Picasso.get().load((!station.hasIcon() ? resourceToUri(resources, R.drawable.ic_launcher).toString() : station.IconUrl))
-                        .transform(new CropSquareTransformation())
-                        .error(R.drawable.ic_launcher)
-                        .transform(Utils.useCircularIcons(context) ? new CropCircleTransformation() : new CropSquareTransformation())
-                        .transform(new RoundedCornersTransformation(12, 2, RoundedCornersTransformation.CornerType.ALL))
-                        .resize(128, 128)
-                        .into(imageLoadTarget);
-            }
-
-            super.onPreExecute();
-        }
-
-        @Override
-        protected Void doInBackground(Void... voids) {
-            try {
-                countDownLatch.await(IMAGE_LOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                e.printStackTrace();
-            }
-
-            return null;
-        }
-
-
-        @Override
-        protected void onPostExecute(Void aVoid) {
-            Context context = contextRef.get();
-            if (context != null) {
-                for (Target target : imageLoadTargets) {
-                    Picasso.get().cancelRequest(target);
-                }
-            }
-
-            List<MediaBrowserCompat.MediaItem> mediaItems = new ArrayList<>();
-            SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext());
-            
-            for (DataRadioStation station : stations) {
-                
-                Bitmap stationIcon = stationIdToIcon.get(station.StationUuid);
-                
-                if (stationIcon == null)
-                    stationIcon = BitmapFactory.decodeResource(Resources.getSystem(), R.drawable.ic_launcher);
-                Bundle extras = new Bundle();
-                extras.putParcelable(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, stationIcon);
-                extras.putParcelable(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, stationIcon);
-                MediaDescriptionCompat.Builder mediaItem = new MediaDescriptionCompat.Builder()
-                        .setMediaId(MEDIA_ID_MUSICS_HISTORY + LEAF_SEPARATOR + station.StationUuid)
-                        .setTitle(station.Name)
-                        .setDescription(station.Country + " " + station.Country + " " + station.TagsAll)
-                        .setExtras(extras);
-
-                if (station.IconUrl != null && !station.IconUrl.isEmpty()) {
-                    String iconUrl = station.IconUrl;
-                    if (iconUrl.startsWith("http:")) {
-                        iconUrl = iconUrl.replace("http:", "https:");
-                    }
-                    mediaItem.setIconUri(Uri.parse(iconUrl));
-                } else {
-                    mediaItem.setIconUri(resourceToUri(resources, R.drawable.ic_photo_24dp));
-                }
-
-                mediaItems.add(new MediaBrowserCompat.MediaItem(mediaItem.build(),
-                        MediaBrowserCompat.MediaItem.FLAG_PLAYABLE));
-            }
-
-            result.sendResult(mediaItems);
-
-            super.onPostExecute(aVoid);
-        }
-    }
+    private final RadioDroidApp radioDroidApp;
 
     public RadioDroidBrowser(RadioDroidApp radioDroidApp) {
         this.radioDroidApp = radioDroidApp;
@@ -233,23 +91,41 @@ public class RadioDroidBrowser {
             }
         }
 
-        if (stations != null && !stations.isEmpty()) {
-            stationIdToStation.clear();
+        if (stations != null) {
             for (DataRadioStation station : stations) {
-                stationIdToStation.put(station.StationUuid, station);
+                String id = stationId(station);
+                if (android.text.TextUtils.isEmpty(id)) continue;
+                MediaDescriptionCompat.Builder item = new MediaDescriptionCompat.Builder()
+                        .setMediaId(parentId + LEAF_SEPARATOR + id)
+                        .setTitle(station.Name)
+                        .setSubtitle(station.Country);
+                if (station.hasIcon()) item.setIconUri(Uri.parse(station.IconUrl));
+                mediaItems.add(new MediaBrowserCompat.MediaItem(item.build(),
+                        MediaBrowserCompat.MediaItem.FLAG_PLAYABLE));
             }
-            result.detach();
-            new RetrieveStationsIconAndSendResult(result, stations, radioDroidApp).execute();
-        } else {
-            result.sendResult(mediaItems);
         }
+        result.sendResult(mediaItems);
+    }
 
+    private static String stationId(DataRadioStation station) {
+        if (!android.text.TextUtils.isEmpty(station.StationUuid)) return station.StationUuid;
+        if (android.text.TextUtils.isEmpty(station.StreamUrl)) return null;
+        return java.util.UUID.nameUUIDFromBytes(station.StreamUrl.getBytes(
+                java.nio.charset.Charset.forName("UTF-8"))).toString();
     }
 
     @Nullable
     public DataRadioStation getStationById(@NonNull String stationId) {
-        return stationIdToStation.get(stationId);
+        // Auto can replay an ID before browsing or after opening another category.
+        for (DataRadioStation station : radioDroidApp.getFavouriteManager().getList()) {
+            if (stationId.equals(stationId(station))) return station;
+        }
+        for (DataRadioStation station : radioDroidApp.getHistoryManager().getList()) {
+            if (stationId.equals(stationId(station))) return station;
+        }
+        return null;
     }
+
 
     private List<MediaBrowserCompat.MediaItem> createBrowsableMediaItemsForRoot(Resources resources) {
         List<MediaBrowserCompat.MediaItem> mediaItems = new ArrayList<>();
