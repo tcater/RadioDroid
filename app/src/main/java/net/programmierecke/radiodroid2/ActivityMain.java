@@ -70,8 +70,6 @@ import net.programmierecke.radiodroid2.station.StationsFilter;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.util.Date;
@@ -715,20 +713,11 @@ public class ActivityMain extends AppCompatActivity implements SearchView.OnQuer
             }
         }
         if (requestCode == ACTION_LOAD_FILE && resultCode == RESULT_OK) {
-            Uri uri = null;
-            if (resultData != null) {
-                uri = resultData.getData();
-                Log.d(TAG, "Choosen load path: " + uri);
-                RadioDroidApp radioDroidApp = (RadioDroidApp) getApplication();
-                FavouriteManager favouriteManager = radioDroidApp.getFavouriteManager();
-                try{
-                    InputStream is = getContentResolver().openInputStream(uri);
-                    InputStreamReader reader = new InputStreamReader(is);
-                    favouriteManager.LoadM3USimple(reader);
-                }
-                catch (Exception e){
-                    Log.e(TAG, "Unable to load to file " + e);
-                }
+            Uri uri = resultData == null ? null : resultData.getData();
+            if (uri != null) {
+                ((RadioDroidApp) getApplication()).getFavouriteManager().loadPlaylist(uri);
+            } else {
+                Toast.makeText(this, R.string.import_playlist_failed, Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -784,7 +773,7 @@ public class ActivityMain extends AppCompatActivity implements SearchView.OnQuer
     void LoadFavouritesSimple() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("audio/x-mpegurl");
+        intent.setType("*/*"); // Providers label M3U as audio, text or binary.
         intent.putExtra(Intent.EXTRA_TITLE, "playlist.m3u");
         startActivityForResult(intent, ACTION_LOAD_FILE);
     }
@@ -797,7 +786,9 @@ public class ActivityMain extends AppCompatActivity implements SearchView.OnQuer
                 return true;
             case R.id.action_save:
                 try {
-                    if (Utils.verifyStoragePermissions(this, PERM_REQ_STORAGE_FAV_SAVE)) {
+                    if (android.os.Build.VERSION.SDK_INT >= 19) {
+                        SaveFavouritesSimple();
+                    } else if (Utils.verifyStoragePermissions(this, PERM_REQ_STORAGE_FAV_SAVE)) {
                         SaveFavourites();
                     }
                 } catch (Exception e) {
@@ -807,7 +798,9 @@ public class ActivityMain extends AppCompatActivity implements SearchView.OnQuer
                 return true;
             case R.id.action_load:
                 try {
-                    if (Utils.verifyStoragePermissions(this, PERM_REQ_STORAGE_FAV_LOAD)) {
+                    if (android.os.Build.VERSION.SDK_INT >= 19) {
+                        LoadFavouritesSimple();
+                    } else if (Utils.verifyStoragePermissions(this, PERM_REQ_STORAGE_FAV_LOAD)) {
                         LoadFavourites();
                     }
                 } catch (Exception e) {

@@ -350,4 +350,8 @@
     <string name="context_menu_add_alarm">@string/action_alarm</string>
     <string name="context_menu_create_shortcut">@string/detail_create_shortcut</string>
     <string name="context_menu_delete">@string/action_delete</string>
+    <string name="import_playlist_reading">Reading playlist…</string>
+    <string name="import_playlist_failed">Could not read the playlist. Check the file and try again.</string>
+    <string name="import_playlist_empty">No stations found. Choose a RadioDroid M3U export.</string>
+    <string name="import_playlist_result">Added %1$d stations. Already saved: %2$d.</string>
 </resources>

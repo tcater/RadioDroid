@@ -13,14 +13,14 @@ import android.util.Log;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
-import androidx.collection.ArraySet;
+
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 import net.programmierecke.radiodroid2.station.DataRadioStation;
 
 import org.json.JSONArray;
 
-import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileReader;
@@ -72,13 +72,20 @@ public class StationSaveManager extends Observable {
         }
     }
 
-    public void addMultiple(List<DataRadioStation> stations) {
-        for (DataRadioStation station_new: stations){
-            listStations.add(station_new);
+    private int mergeImported(List<DataRadioStation> stations) {
+        int count = 0;
+        for (DataRadioStation station : stations) {
+            if (has(station.StationUuid)) continue;
+            station.queue = this;
+            listStations.add(station);
+            count++;
         }
-        Save();
-
-        notifyObservers();
+        if (count > 0) {
+            Save();
+            setChanged();
+            notifyObservers();
+        }
+        return count;
     }
 
     public void replaceList(List<DataRadioStation> stations_new) {
@@ -407,67 +414,41 @@ public class StationSaveManager extends Observable {
         }.execute();
     }
 
-    public void LoadM3U(final String filePath, final String fileName) {
-        Toast toast = Toast.makeText(context, context.getResources().getString(R.string.notify_load_playlist_now, filePath, fileName), Toast.LENGTH_LONG);
-        toast.show();
+    public void LoadM3U(String filePath, String fileName) {
+        importPlaylist(() -> new FileReader(new File(filePath, fileName)));
+    }
 
+    public void loadPlaylist(Uri uri) {
+        importPlaylist(() -> new InputStreamReader(context.getContentResolver().openInputStream(uri), "UTF-8"));
+    }
+
+    private void importPlaylist(java.util.concurrent.Callable<Reader> source) {
+        Toast.makeText(context, R.string.import_playlist_reading, Toast.LENGTH_SHORT).show();
         new AsyncTask<Void, Void, List<DataRadioStation>>() {
-            @Override
-            protected List<DataRadioStation> doInBackground(Void... params) {
-                return LoadM3UInternal(filePath, fileName);
+            @Override protected List<DataRadioStation> doInBackground(Void... params) {
+                try {
+                    RadioDroidApp app = (RadioDroidApp) context.getApplicationContext();
+                    return RadioDroidPlaylist.read(source.call(), ids ->
+                            Utils.getStationsByUuid(app.getHttpClient(), context, ids));
+                } catch (Exception e) {
+                    Log.e("LOAD", "Could not read playlist", e);
+                    return null;
+                }
             }
 
-            @Override
-            protected void onPostExecute(List<DataRadioStation> result) {
-                if (result != null) {
-                    Log.i("LOAD", "Loaded " + result.size() + "stations");
-                    addMultiple(result);
-                    Toast toast = Toast.makeText(context, context.getResources().getString(R.string.notify_load_playlist_ok, result.size(), filePath, fileName), Toast.LENGTH_LONG);
-                    toast.show();
+            @Override protected void onPostExecute(List<DataRadioStation> result) {
+                String message;
+                if (result == null || result.isEmpty()) {
+                    message = context.getString(result == null ? R.string.import_playlist_failed
+                            : R.string.import_playlist_empty);
                 } else {
-                    Log.e("LOAD", "Load failed");
-                    Toast toast = Toast.makeText(context, context.getResources().getString(R.string.notify_load_playlist_nok, filePath, fileName), Toast.LENGTH_LONG);
-                    toast.show();
+                    int added = mergeImported(result);
+                    message = context.getString(R.string.import_playlist_result, added, result.size() - added);
                 }
-
-                notifyObservers();
-
-                super.onPostExecute(result);
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show();
             }
         }.execute();
     }
-
-    public void LoadM3USimple(final Reader reader) {
-        Toast toast = Toast.makeText(context, context.getResources().getString(R.string.notify_load_playlist_now, "", ""), Toast.LENGTH_LONG);
-        toast.show();
-
-        new AsyncTask<Void, Void, List<DataRadioStation>>() {
-            @Override
-            protected List<DataRadioStation> doInBackground(Void... params) {
-                return LoadM3UReader(reader);
-            }
-
-            @Override
-            protected void onPostExecute(List<DataRadioStation> result) {
-                if (result != null) {
-                    Log.i("LOAD", "Loaded " + result.size() + "stations");
-                    addMultiple(result);
-                    Toast toast = Toast.makeText(context, context.getResources().getString(R.string.notify_load_playlist_ok, result.size(), "", ""), Toast.LENGTH_LONG);
-                    toast.show();
-                } else {
-                    Log.e("LOAD", "Load failed");
-                    Toast toast = Toast.makeText(context, context.getResources().getString(R.string.notify_load_playlist_nok, "", ""), Toast.LENGTH_LONG);
-                    toast.show();
-                }
-
-                notifyObservers();
-
-                super.onPostExecute(result);
-            }
-        }.execute();
-    }
-
-    protected final String M3U_PREFIX = "#RADIOBROWSERUUID:";
 
     boolean SaveM3UInternal(String filePath, String fileName) {
         final RadioDroidApp radioDroidApp = (RadioDroidApp) context.getApplicationContext();
@@ -497,7 +478,7 @@ public class StationSaveManager extends Observable {
         try {
             bw.write("#EXTM3U\n");
             for (DataRadioStation station : listStations) {
-                bw.write(M3U_PREFIX + station.StationUuid + "\n");
+                bw.write(RadioDroidPlaylist.PREFIX + station.StationUuid + "\n");
                 bw.write("#EXTINF:-1," + station.Name + "\n");
                 bw.write(station.StreamUrl + "\n\n");
             }
@@ -508,64 +489,6 @@ public class StationSaveManager extends Observable {
         } catch (Exception e) {
             Log.e("Exception", "File write failed: " + e.toString());
             return false;
-        }
-    }
-
-    List<DataRadioStation> LoadM3UInternal(String filePath, String fileName) {
-        try {
-            File f = new File(filePath, fileName);
-            FileReader fr = new FileReader(f);
-            return LoadM3UReader(fr);
-        } catch (Exception e) {
-            Log.e("LOAD", "File read failed: " + e.toString());
-            return null;
-        }
-    }
-
-    List<DataRadioStation> LoadM3UReader(Reader reader) {
-        try {
-            String line;
-
-            final RadioDroidApp radioDroidApp = (RadioDroidApp) context.getApplicationContext();
-            final OkHttpClient httpClient = radioDroidApp.getHttpClient();
-            ArrayList<String> listUuids = new ArrayList<String>();
-            ArraySet<DataRadioStation> loadedItems = null;
-
-            BufferedReader br = new BufferedReader(reader);
-            while ((line = br.readLine()) != null) {
-                Log.v("LOAD", "line: "+line);
-                if (line.startsWith(M3U_PREFIX)) {
-                    try {
-                        String uuid = line.substring(M3U_PREFIX.length()).trim();
-                        DataRadioStation station = Utils.getStationByUuid(httpClient, context, uuid);
-                        if (station != null) {
-                            station.queue = this;
-                            loadedItems.add(station);
-                        }
-                    } catch (Exception e) {
-                        Log.e("LOAD", e.toString());
-                    }
-                }
-            }
-            br.close();
-
-            List<DataRadioStation> listStationsNew = Utils.getStationsByUuid(httpClient, context, listUuids);
-
-            // sort list to have the same order as the initial save file
-            List<DataRadioStation> listStationsSorted = new ArrayList<DataRadioStation>();
-            for (String uuid: listUuids)
-            {
-                for (DataRadioStation s: listStationsNew){
-                    if (uuid.equals(s.StationUuid)){
-                        listStationsSorted.add(s);
-                        break;
-                    }
-                }
-            }
-            return listStationsSorted;
-        } catch (Exception e) {
-            Log.e("LOAD", "File read failed: " + e.toString());
-            return null;
         }
     }
 }
