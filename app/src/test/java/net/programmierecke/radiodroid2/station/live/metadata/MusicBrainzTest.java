@@ -24,7 +24,7 @@ public class MusicBrainzTest {
                 + release(3,"Single") + "," + release(4,"Single"));
         List<String> urls = MusicBrainz.candidates(json, "DAVID BOWIE", "Heroes");
         assertEquals(Arrays.asList(ROOT + BASE + "1/front-500", ROOT + BASE + "2/front-500",
-                ROOT + BASE + "3/front-500"), urls);
+                ROOT + BASE + "3/front-500", ROOT + BASE + "4/front-500"), urls);
     }
 
     @Test public void rejectsUnrelatedSongsAndMissingReleases() {
@@ -44,5 +44,35 @@ public class MusicBrainzTest {
         assertFalse(TrackMetadataSearcher.useLastFm(null));
         assertFalse(TrackMetadataSearcher.useLastFm("  "));
         assertTrue(TrackMetadataSearcher.useLastFm("example"));
+    }
+
+    @Test public void stationVersionLabelsDoNotChangeSongIdentity() {
+        assertEquals("Somebody To Love", MusicBrainz.cleanTitle("Somebody To Love (Live) [Wembley '92]"));
+        assertTrue(MusicBrainz.matches("Bruce Springsteen", "Born In The U.S.A [Short Edit]",
+                "Bruce Springsteen", "Born in the U.S.A."));
+        assertTrue(MusicBrainz.matches("The Pointer Sisters", "Jump (For My Love)",
+                "Pointer Sisters", "Jump"));
+        assertFalse(MusicBrainz.matches("The Pointer Sisters", "Jump (For My Love)", "Van Halen", "Jump"));
+        assertEquals("Happy Xmas (War Is Over)", MusicBrainz.cleanTitle("Happy Xmas (War Is Over)"));
+    }
+
+    @Test public void creditOrderAndJoinPhrasesCanVary() {
+        assertTrue(MusicBrainz.matches("George Michael & Queen", "Somebody To Love (Live) [Wembley '92]",
+                "Queen feat. George Michael", "Somebody to Love"));
+        assertTrue(MusicBrainz.matches("Queen & David Bowie", "Under Pressure",
+                "David Bowie and Queen", "Under Pressure"));
+        assertFalse(MusicBrainz.matches("Queen & David Bowie", "Under Pressure", "Queen", "Under Pressure"));
+        String duet = response(release(1, "Single")).replace("Héroes", "Under Pressure")
+                .replace("{\"name\":\"David Bowie\"}", "{\"name\":\"David Bowie\",\"joinphrase\":\" / \"},{\"name\":\"Queen\"}");
+        assertEquals(1, MusicBrainz.candidates(duet, "Queen & David Bowie", "Under Pressure").size());
+    }
+
+    @Test public void earlierExactMatchesStillWork() {
+        for (String track : Arrays.asList("John Lennon - Happy Xmas (War Is Over)",
+                "Creedence Clearwater Revival - Looking Out My Back Door",
+                "Icehouse - Electric Blue", "Survivor - Eye of the Tiger")) {
+            String[] parts = track.split(" - ", 2);
+            assertTrue(MusicBrainz.matches(parts[0], parts[1], parts[0], parts[1]));
+        }
     }
 }

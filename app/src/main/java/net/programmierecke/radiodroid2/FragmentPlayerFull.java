@@ -41,7 +41,6 @@ import com.squareup.picasso.Picasso;
 
 import net.programmierecke.radiodroid2.history.TrackHistoryAdapter;
 import net.programmierecke.radiodroid2.history.TrackHistoryEntry;
-import net.programmierecke.radiodroid2.history.TrackHistoryRepository;
 import net.programmierecke.radiodroid2.history.TrackHistoryViewModel;
 import net.programmierecke.radiodroid2.recording.Recordable;
 import net.programmierecke.radiodroid2.recording.RecordingsAdapter;
@@ -99,7 +98,6 @@ public class FragmentPlayerFull extends Fragment {
     private FavouriteManager favouriteManager;
     private FavouritesObserver favouritesObserver = new FavouritesObserver();
 
-    private TrackHistoryRepository trackHistoryRepository;
     private TrackHistoryAdapter trackHistoryAdapter;
 
     private RecordingsAdapter recordingsAdapter;
@@ -152,7 +150,6 @@ public class FragmentPlayerFull extends Fragment {
             }
         });
 
-        trackHistoryRepository = radioDroidApp.getTrackHistoryRepository();
 
         updateUIReceiver = new BroadcastReceiver() {
             @Override
@@ -613,18 +610,6 @@ public class FragmentPlayerFull extends Fragment {
             ImageView view = fragment.artAndInfoPagerAdapter.imageViewArt;
             Picasso.get().cancelRequest(view);
             view.setImageBitmap(data.getCover());
-
-            StreamLiveInfo info = fragment.lastLiveInfoForTrackMetadata;
-            String stationId = fragment.artStation.StationUuid;
-            String url = data.getAlbumArts().get(0).url;
-            fragment.trackHistoryRepository.getLastInsertedHistoryItem((entry, dao) -> {
-                if (entry != null && TextUtils.equals(entry.stationUuid, stationId)
-                        && TextUtils.equals(entry.artist, info.getArtist())
-                        && TextUtils.equals(entry.track, info.getTrack())
-                        && !TextUtils.equals(entry.artUrl, url)) {
-                    dao.setTrackArtUrl(entry.uid, url);
-                }
-            });
         }
     }
 

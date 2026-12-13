@@ -40,7 +40,8 @@ public class TrackHistoryRepository {
         RadioDroidDatabase db = RadioDroidDatabase.getDatabase(application);
 
         dao = db.songHistoryDao();
-        queryExecutor = db.getQueryExecutor();
+        // Serialize track insertion and cover updates, including instant memory-cache hits.
+        queryExecutor = db.getTransactionExecutor();
 
         allHistoryPaged = new LivePagedListBuilder<>(
                 dao.getAllHistoryPositional(),
@@ -55,9 +56,16 @@ public class TrackHistoryRepository {
         return allHistoryPaged;
     }
 
-    public void insert(final TrackHistoryEntry historyEntry) {
+    public void record(final TrackHistoryEntry entry) {
         queryExecutor.execute(() -> {
-            dao.insert(historyEntry);
+            TrackHistoryEntry last = dao.getLastInsertedHistoryItem();
+            if (last != null && last.title.equals(entry.title) && last.stationUuid.equals(entry.stationUuid)) {
+                last.endTime = new Date(0);
+                dao.update(last);
+                return;
+            }
+            dao.setCurrentPlayingTrackEndTime(entry.startTime);
+            dao.insert(entry);
             if (insertsToTruncateLeft == 0) {
                 insertsToTruncateLeft = TRUNCATE_FREQUENCY;
                 dao.truncateHistory(MAX_HISTORY_ITEMS_IN_TABLE);
@@ -65,6 +73,10 @@ public class TrackHistoryRepository {
                 insertsToTruncateLeft--;
             }
         });
+    }
+
+    public void fillMissingArt(String artist, String track, String url) {
+        queryExecutor.execute(() -> dao.fillMissingArt(artist, track, url));
     }
 
     public void setCurrentPlayingTrackEndTime(final Date time) {

@@ -39,6 +39,9 @@ public interface TrackHistoryDao {
     @Query("UPDATE track_history SET art_url = :artUrl WHERE uid = :id")
     void setTrackArtUrl(int id, @NonNull String artUrl);
 
+    @Query("UPDATE track_history SET art_url = :url WHERE artist = :artist AND track = :track AND art_url IS NULL")
+    void fillMissingArt(String artist, String track, String url);
+
     @Query("DELETE FROM track_history WHERE uid < (SELECT MIN(uid) FROM (SELECT uid FROM track_history ORDER BY uid DESC LIMIT :limit))")
     void truncateHistory(int limit);
 

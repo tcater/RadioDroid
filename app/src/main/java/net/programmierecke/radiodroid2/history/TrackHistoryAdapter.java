@@ -1,6 +1,7 @@
 package net.programmierecke.radiodroid2.history;
 
 import android.content.Context;
+import com.squareup.picasso.Picasso;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
@@ -67,20 +68,25 @@ public class TrackHistoryAdapter extends PagedListAdapter<TrackHistoryEntry, Tra
     public void onBindViewHolder(@NonNull final TrackHistoryItemViewHolder holder, int position) {
         final TrackHistoryEntry historyEntry = getItem(position);
 
+        Picasso.get().cancelRequest(holder.imageViewStationIcon);
+        holder.imageViewStationIcon.setImageDrawable(stationImagePlaceholder);
+        holder.imageViewStationIcon.setVisibility(shouldLoadIcons ? View.VISIBLE : View.GONE);
         // null if a placeholder
         if (historyEntry == null) {
             return;
         }
 
-        if (shouldLoadIcons) {
-            if (!TextUtils.isEmpty(historyEntry.stationIconUrl)) {
-                //setupIcon(useCircularIcons, holder.imageViewIcon, holder.transparentImageView);
-                PlayerServiceUtil.getStationIcon(holder.imageViewStationIcon, historyEntry.stationIconUrl);
-            } else {
-                holder.imageViewStationIcon.setImageDrawable(stationImagePlaceholder);
-            }
-        } else {
-            holder.imageViewStationIcon.setVisibility(View.GONE);
+        if (shouldLoadIcons && !TextUtils.isEmpty(historyEntry.artUrl)) {
+            Picasso.get().load(historyEntry.artUrl).resize(150, 150).centerInside()
+                    .placeholder(stationImagePlaceholder).into(holder.imageViewStationIcon,
+                    new com.squareup.picasso.Callback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onError(Exception e) {
+                            PlayerServiceUtil.getStationIcon(holder.imageViewStationIcon, historyEntry.stationIconUrl);
+                        }
+                    });
+        } else if (shouldLoadIcons) {
+            PlayerServiceUtil.getStationIcon(holder.imageViewStationIcon, historyEntry.stationIconUrl);
         }
 
         holder.textViewTrackName.setText(historyEntry.track);

@@ -1,6 +1,5 @@
 package net.programmierecke.radiodroid2.service;
 
-import java.util.Calendar;
 import java.util.Date;
 import java.util.Map;
 
@@ -146,6 +145,8 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
                     }
 
                     @Override public void onSuccess(TrackMetadata data) {
+                        trackHistoryRepository.fillMissingArt(info.getArtist(), info.getTrack(),
+                                data.getAlbumArts().get(0).url);
                         if (generation != coverGeneration) return;
                         albumCover = data.getCover();
                         if (radioPlayer.getPlayState() == PlayState.Playing) updateNotification();
@@ -1309,33 +1310,20 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
         if (oldLiveInfo == null || !TextUtils.equals(oldLiveInfo.getTitle(), liveInfo.getTitle())
                 || !TextUtils.equals(oldLiveInfo.getArtist(), liveInfo.getArtist())
                 || !TextUtils.equals(oldLiveInfo.getTrack(), liveInfo.getTrack())) {
+            if (currentStation != null) {
+                TrackHistoryEntry entry = new TrackHistoryEntry();
+                entry.stationUuid = currentStation.StationUuid;
+                entry.artist = liveInfo.getArtist();
+                entry.title = liveInfo.getTitle();
+                entry.track = liveInfo.getTrack();
+                entry.stationIconUrl = currentStation.IconUrl == null ? "" : currentStation.IconUrl;
+                entry.startTime = new Date();
+                entry.endTime = new Date(0);
+                trackHistoryRepository.record(entry);
+            }
             requestCover(liveInfo);
             sendBroadCast(PLAYER_SERVICE_META_UPDATE);
             updateNotification();
-
-            Calendar calendar = Calendar.getInstance();
-            Date currentTime = calendar.getTime();
-
-            trackHistoryRepository.getLastInsertedHistoryItem((trackHistoryEntry, dao) -> {
-                if (trackHistoryEntry != null && trackHistoryEntry.title.equals(liveInfo.getTitle())) {
-                    // Prevent from generating several same entries when rapidly doing pause and resume.
-                    trackHistoryEntry.endTime = new Date(0);
-                    dao.update(trackHistoryEntry);
-                } else {
-                    dao.setCurrentPlayingTrackEndTime(currentTime);
-
-                    TrackHistoryEntry newTrackHistoryEntry = new TrackHistoryEntry();
-                    newTrackHistoryEntry.stationUuid = currentStation.StationUuid;
-                    newTrackHistoryEntry.artist = liveInfo.getArtist();
-                    newTrackHistoryEntry.title = liveInfo.getTitle();
-                    newTrackHistoryEntry.track = liveInfo.getTrack();
-                    newTrackHistoryEntry.stationIconUrl = currentStation.IconUrl;
-                    newTrackHistoryEntry.startTime = currentTime;
-                    newTrackHistoryEntry.endTime = new Date(0);
-
-                    trackHistoryRepository.insert(newTrackHistoryEntry);
-                }
-            });
         }
     }
 
