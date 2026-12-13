@@ -66,7 +66,9 @@ public class RadioDroidApp extends MultiDexApplication {
         public Response intercept(Chain chain) throws IOException {
             Request originalRequest = chain.request();
             Request requestWithUserAgent = originalRequest.newBuilder()
-                    .header("User-Agent", userAgent)
+                    .header("User-Agent", "musicbrainz.org".equals(originalRequest.url().host())
+                            ? "RadioDroidAuto/" + BuildConfig.VERSION_NAME + " (https://github.com/tcater/RadioDroid)"
+                            : userAgent)
                     .build();
             return chain.proceed(requestWithUserAgent);
         }

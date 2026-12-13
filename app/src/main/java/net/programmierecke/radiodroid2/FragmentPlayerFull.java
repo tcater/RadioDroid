@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -57,14 +56,12 @@ import net.programmierecke.radiodroid2.station.live.ShoutcastInfo;
 import net.programmierecke.radiodroid2.station.live.StreamLiveInfo;
 import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadata;
 import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadataCallback;
-import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadataSearcher;
 import net.programmierecke.radiodroid2.utils.RefreshHandler;
 import net.programmierecke.radiodroid2.views.RecyclerAwareNestedScrollView;
 import net.programmierecke.radiodroid2.views.TagsView;
 
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
 import java.util.Observable;
 
@@ -93,7 +90,7 @@ public class FragmentPlayerFull extends Fragment {
     private static final int TIMED_UPDATE_INTERVAL = 1000; // 1 second
 
     private PlayerTrackMetadataCallback trackMetadataCallback;
-    private TrackMetadataCallback.FailureType trackMetadataLastFailureType = null;
+    private DataRadioStation artStation;
     private StreamLiveInfo lastLiveInfoForTrackMetadata = null;
 
     private RecordingsManager recordingsManager;
@@ -415,6 +412,7 @@ public class FragmentPlayerFull extends Fragment {
         }
 
         refreshHandler.cancel();
+        lastLiveInfoForTrackMetadata = null;
 
         if (trackMetadataCallback != null) {
             trackMetadataCallback.cancel();
@@ -553,67 +551,27 @@ public class FragmentPlayerFull extends Fragment {
 
     private void updateAlbumArt() {
         DataRadioStation station = PlayerServiceUtil.getCurrentStation();
-        if (station == null) {
-            return;
+        StreamLiveInfo info = PlayerServiceUtil.getMetadataLive();
+        if (station == artStation && lastLiveInfoForTrackMetadata != null &&
+                TextUtils.equals(lastLiveInfoForTrackMetadata.getArtist(), info.getArtist()) &&
+                TextUtils.equals(lastLiveInfoForTrackMetadata.getTrack(), info.getTrack())) return;
+
+        if (trackMetadataCallback != null) trackMetadataCallback.cancel();
+        artStation = station;
+        lastLiveInfoForTrackMetadata = info;
+        ImageView view = artAndInfoPagerAdapter.imageViewArt;
+        Picasso.get().cancelRequest(view);
+        view.setImageResource(R.drawable.ic_launcher);
+        if (station == null) return;
+        if (station.hasIcon()) {
+            Picasso.get().load(station.IconUrl).placeholder(R.drawable.ic_launcher)
+                    .error(R.drawable.ic_launcher).into(view);
         }
-
-        final StreamLiveInfo liveInfo = PlayerServiceUtil.getMetadataLive();
-
-        if (lastLiveInfoForTrackMetadata != null &&
-                TextUtils.equals(lastLiveInfoForTrackMetadata.getArtist(), liveInfo.getArtist()) &&
-                TextUtils.equals(lastLiveInfoForTrackMetadata.getTrack(), liveInfo.getTrack()) &&
-                !TrackMetadataCallback.FailureType.RECOVERABLE.equals(trackMetadataLastFailureType)) {
-            return;
-        }
-
-        final RadioDroidApp radioDroidApp = (RadioDroidApp) requireActivity().getApplication();
-        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(radioDroidApp);
-        String LastFMApiKey = sharedPref.getString("last_fm_api_key", "");
-
-        if (TextUtils.isEmpty(liveInfo.getArtist()) || TextUtils.isEmpty(liveInfo.getTrack()) ||
-                LastFMApiKey.isEmpty()) {
-            if (station.hasIcon()) {
-                // TODO: Check if we already have this station's icon loaded into image view
-                Picasso.get()
-                        .load(station.IconUrl)
-                        .error(R.drawable.ic_launcher)
-                        .into(artAndInfoPagerAdapter.imageViewArt);
-            } else {
-                artAndInfoPagerAdapter.imageViewArt.setImageResource(R.drawable.ic_launcher);
-            }
-            return;
-        }
-
-        trackMetadataLastFailureType = null;
-        lastLiveInfoForTrackMetadata = liveInfo;
-
-        if (trackMetadataCallback != null) {
-            trackMetadataCallback.cancel();
-        }
-
-        TrackMetadataSearcher trackMetadataSearcher = radioDroidApp.getTrackMetadataSearcher();
-
-        final WeakReference<FragmentPlayerFull> fragmentWeakReference = new WeakReference<>(this);
-        trackHistoryRepository.getLastInsertedHistoryItem((trackHistoryEntry, dao) -> {
-            if (trackHistoryEntry == null) {
-                Log.e(TAG, "trackHistoryEntry is null in updateAlbumArt which should not happen.");
-                return;
-            }
-
-            if (!TextUtils.isEmpty(trackHistoryEntry.artUrl)) {
-                return;
-            }
-
-            FragmentPlayerFull fragment = fragmentWeakReference.get();
-            if (fragment != null) {
-                fragment.requireActivity().runOnUiThread(() -> {
-                    if (fragment.isResumed()) {
-                        fragment.trackMetadataCallback = new PlayerTrackMetadataCallback(fragmentWeakReference, trackHistoryEntry);
-                        trackMetadataSearcher.fetchTrackMetadata(LastFMApiKey, liveInfo.getArtist(), liveInfo.getTrack(), fragment.trackMetadataCallback);
-                    }
-                });
-            }
-        });
+        if (!info.hasArtistAndTrack()) return;
+        RadioDroidApp app = (RadioDroidApp) requireActivity().getApplication();
+        String key = PreferenceManager.getDefaultSharedPreferences(app).getString("last_fm_api_key", "");
+        trackMetadataCallback = new PlayerTrackMetadataCallback(this);
+        app.getTrackMetadataSearcher().fetchTrackMetadata(key, info.getArtist(), info.getTrack(), trackMetadataCallback);
     }
 
     private void updateFavouriteButton() {
@@ -637,77 +595,36 @@ public class FragmentPlayerFull extends Fragment {
     }
 
     private static class PlayerTrackMetadataCallback implements TrackMetadataCallback {
-        private boolean canceled = false;
-        private WeakReference<FragmentPlayerFull> fragmentWeakReference;
-        private TrackHistoryEntry trackHistoryEntry;
+        private final WeakReference<FragmentPlayerFull> owner;
 
-        private PlayerTrackMetadataCallback(@NonNull WeakReference<FragmentPlayerFull> fragmentWeakReference, TrackHistoryEntry trackHistoryEntry) {
-            this.fragmentWeakReference = fragmentWeakReference;
-            this.trackHistoryEntry = trackHistoryEntry;
+        PlayerTrackMetadataCallback(FragmentPlayerFull fragment) {
+            owner = new WeakReference<>(fragment);
         }
 
-        public void cancel() {
-            canceled = true;
+        void cancel() { owner.clear(); }
+
+        @Override public void onFailure(@NonNull FailureType failure) {
+            // The station icon is already displayed.
         }
 
-        @Override
-        public void onFailure(@NonNull FailureType failureType) {
-            FragmentPlayerFull fragment = fragmentWeakReference.get();
-            if (fragment != null) {
-                fragment.requireActivity().runOnUiThread(() -> {
-                    if (canceled) {
-                        return;
-                    }
+        @Override public void onSuccess(@NonNull TrackMetadata data) {
+            FragmentPlayerFull fragment = owner.get();
+            if (fragment == null || fragment.getView() == null) return;
+            ImageView view = fragment.artAndInfoPagerAdapter.imageViewArt;
+            Picasso.get().cancelRequest(view);
+            view.setImageBitmap(data.getCover());
 
-                    fragment.trackMetadataLastFailureType = failureType;
-
-                    DataRadioStation station = Utils.getCurrentOrLastStation(fragment.requireContext());
-
-                    if (station != null && station.hasIcon()) {
-                        Picasso.get()
-                                .load(station.IconUrl)
-                                .error(R.drawable.ic_launcher)
-                                .into(fragment.artAndInfoPagerAdapter.imageViewArt);
-                    } else {
-                        fragment.artAndInfoPagerAdapter.imageViewArt.setImageResource(R.drawable.ic_launcher);
-                    }
-
-                    fragment.trackMetadataCallback = null;
-                });
-            }
-        }
-
-        @Override
-        public void onSuccess(@NonNull final TrackMetadata trackMetadata) {
-            FragmentPlayerFull fragment = fragmentWeakReference.get();
-            if (fragment != null) {
-                fragment.requireActivity().runOnUiThread(() -> {
-                    if (canceled) {
-                        return;
-                    }
-
-                    final List<TrackMetadata.AlbumArt> albumArts = trackMetadata.getAlbumArts();
-                    if (!albumArts.isEmpty()) {
-                        final String albumArtUrl = albumArts.get(0).url;
-
-                        if (!TextUtils.isEmpty(albumArtUrl)) {
-                            Picasso.get()
-                                    .load(albumArtUrl)
-                                    .into(fragment.artAndInfoPagerAdapter.imageViewArt);
-
-                            if (!albumArtUrl.equals(trackHistoryEntry.stationIconUrl)) {
-                                fragment.trackHistoryRepository.setTrackArtUrl(trackHistoryEntry.uid, albumArtUrl);
-                            }
-
-                            fragment.trackMetadataCallback = null;
-
-                            return;
-                        }
-                    }
-
-                    onFailure(FailureType.UNRECOVERABLE);
-                });
-            }
+            StreamLiveInfo info = fragment.lastLiveInfoForTrackMetadata;
+            String stationId = fragment.artStation.StationUuid;
+            String url = data.getAlbumArts().get(0).url;
+            fragment.trackHistoryRepository.getLastInsertedHistoryItem((entry, dao) -> {
+                if (entry != null && TextUtils.equals(entry.stationUuid, stationId)
+                        && TextUtils.equals(entry.artist, info.getArtist())
+                        && TextUtils.equals(entry.track, info.getTrack())
+                        && !TextUtils.equals(entry.artUrl, url)) {
+                    dao.setTrackArtUrl(entry.uid, url);
+                }
+            });
         }
     }
 

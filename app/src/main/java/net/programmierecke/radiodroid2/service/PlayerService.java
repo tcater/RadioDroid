@@ -123,7 +123,6 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
     private BitmapDrawable radioIcon;
     private Bitmap albumCover;
-    private Target coverTarget;
     private int coverGeneration;
 
     private Bitmap nowPlayingIcon() {
@@ -133,17 +132,12 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
     private void clearCover() {
         coverGeneration++;
         albumCover = null;
-        if (coverTarget != null) {
-            Picasso.get().cancelRequest(coverTarget);
-            coverTarget = null;
-        }
     }
 
     private void requestCover(StreamLiveInfo info) {
         clearCover();
+        if (!info.hasArtistAndTrack()) return;
         String key = sharedPref.getString("last_fm_api_key", "");
-        if (TextUtils.isEmpty(key) || TextUtils.isEmpty(info.getArtist())
-                || TextUtils.isEmpty(info.getTrack())) return;
         final int generation = coverGeneration;
         ((RadioDroidApp) getApplication()).getTrackMetadataSearcher()
                 .fetchTrackMetadata(key, info.getArtist(), info.getTrack(), new TrackMetadataCallback() {
@@ -152,26 +146,9 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
                     }
 
                     @Override public void onSuccess(TrackMetadata data) {
-                        handler.post(() -> {
-                            if (generation != coverGeneration || data.getAlbumArts().isEmpty()) return;
-                            String url = data.getAlbumArts().get(0).url;
-                            if (TextUtils.isEmpty(url)) return;
-                            coverTarget = new Target() {
-                                @Override public void onBitmapLoaded(Bitmap image, Picasso.LoadedFrom from) {
-                                    if (generation != coverGeneration) return;
-                                    albumCover = image;
-                                    coverTarget = null;
-                                    if (radioPlayer.getPlayState() == PlayState.Playing) updateNotification();
-                                }
-
-                                @Override public void onBitmapFailed(Exception e, Drawable error) {
-                                    if (generation == coverGeneration) coverTarget = null;
-                                }
-
-                                @Override public void onPrepareLoad(Drawable placeholder) {}
-                            };
-                            Picasso.get().load(url).resize(480, 480).centerInside().onlyScaleDown().into(coverTarget);
-                        });
+                        if (generation != coverGeneration) return;
+                        albumCover = data.getCover();
+                        if (radioPlayer.getPlayState() == PlayState.Playing) updateNotification();
                     }
                 });
     }

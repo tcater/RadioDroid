@@ -28,7 +28,6 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 public class LfmMetadataSearcher {
-    private static final String API_GET_TRACK_METADATA = "http://ws.audioscrobbler.com/2.0/?method=track.getInfo&api_key=%s&artist=%s&track=%s&format=json";
 
     private OkHttpClient httpClient;
     private Gson gson = new Gson();
@@ -82,7 +81,10 @@ public class LfmMetadataSearcher {
     }
 
     private Request buildRequest(String LastFMApiKey, String artist, String track) {
-        HttpUrl url = HttpUrl.parse(String.format(API_GET_TRACK_METADATA, LastFMApiKey, artist, track));
+        HttpUrl url = new HttpUrl.Builder().scheme("https").host("ws.audioscrobbler.com")
+                .addPathSegments("2.0/").addQueryParameter("method", "track.getInfo")
+                .addQueryParameter("api_key", LastFMApiKey).addQueryParameter("artist", artist)
+                .addQueryParameter("track", track).addQueryParameter("format", "json").build();
         Request.Builder requestBuilder = new Request.Builder().url(url).get();
         return requestBuilder.build();
     }
@@ -107,7 +109,7 @@ public class LfmMetadataSearcher {
 
         @Override
         public void onResponse(Call call, Response response) throws IOException {
-            try {
+            try (Response ignored = response) {
                 LfmTrackMetadata lfmTrackMetadata = gson.fromJson(response.body().charStream(), LfmTrackMetadata.class);
 
                 TrackMetadata trackMetadata = new TrackMetadata();

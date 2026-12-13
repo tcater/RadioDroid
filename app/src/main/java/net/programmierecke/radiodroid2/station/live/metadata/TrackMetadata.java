@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class TrackMetadata {
+    android.graphics.Bitmap cover;
+    public android.graphics.Bitmap getCover() { return cover; }
     public enum AlbumArtSize {
         SMALL,
         MEDIUM,
