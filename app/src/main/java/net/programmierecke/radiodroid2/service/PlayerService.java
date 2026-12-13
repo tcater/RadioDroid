@@ -54,6 +54,8 @@ import androidx.preference.PreferenceManager;
 
 import com.squareup.picasso.Picasso;
 import com.squareup.picasso.Target;
+import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadata;
+import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadataCallback;
 
 import net.programmierecke.radiodroid2.ActivityMain;
 import net.programmierecke.radiodroid2.BuildConfig;
@@ -120,6 +122,59 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
     private DataRadioStation currentStation;
 
     private BitmapDrawable radioIcon;
+    private Bitmap albumCover;
+    private Target coverTarget;
+    private int coverGeneration;
+
+    private Bitmap nowPlayingIcon() {
+        return albumCover != null ? albumCover : radioIcon.getBitmap();
+    }
+
+    private void clearCover() {
+        coverGeneration++;
+        albumCover = null;
+        if (coverTarget != null) {
+            Picasso.get().cancelRequest(coverTarget);
+            coverTarget = null;
+        }
+    }
+
+    private void requestCover(StreamLiveInfo info) {
+        clearCover();
+        String key = sharedPref.getString("last_fm_api_key", "");
+        if (TextUtils.isEmpty(key) || TextUtils.isEmpty(info.getArtist())
+                || TextUtils.isEmpty(info.getTrack())) return;
+        final int generation = coverGeneration;
+        ((RadioDroidApp) getApplication()).getTrackMetadataSearcher()
+                .fetchTrackMetadata(key, info.getArtist(), info.getTrack(), new TrackMetadataCallback() {
+                    @Override public void onFailure(FailureType failure) {
+                        // Keep the station image.
+                    }
+
+                    @Override public void onSuccess(TrackMetadata data) {
+                        handler.post(() -> {
+                            if (generation != coverGeneration || data.getAlbumArts().isEmpty()) return;
+                            String url = data.getAlbumArts().get(0).url;
+                            if (TextUtils.isEmpty(url)) return;
+                            coverTarget = new Target() {
+                                @Override public void onBitmapLoaded(Bitmap image, Picasso.LoadedFrom from) {
+                                    if (generation != coverGeneration) return;
+                                    albumCover = image;
+                                    coverTarget = null;
+                                    if (radioPlayer.getPlayState() == PlayState.Playing) updateNotification();
+                                }
+
+                                @Override public void onBitmapFailed(Exception e, Drawable error) {
+                                    if (generation == coverGeneration) coverTarget = null;
+                                }
+
+                                @Override public void onPrepareLoad(Drawable placeholder) {}
+                            };
+                            Picasso.get().load(url).resize(480, 480).centerInside().onlyScaleDown().into(coverTarget);
+                        });
+                    }
+                });
+    }
 
     private RadioPlayer radioPlayer;
 
@@ -495,6 +550,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
         stop();
 
+        clearCover();
         mediaSession.release();
 
         radioPlayer.destroy();
@@ -622,6 +678,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
             // Start playback.
             enableMediaSession();
 
+            clearCover();
             liveInfo = new StreamLiveInfo(null);
             streamInfo = null;
 
@@ -736,6 +793,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
         this.lastMeteredConnectionWarningTime = 0;
         this.notificationIsActive = false;
 
+        clearCover();
         liveInfo = new StreamLiveInfo(null);
         streamInfo = null;
 
@@ -933,7 +991,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
                 .setTicker(theTicker)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setSmallIcon(R.drawable.ic_play_arrow_white_24dp)
-                .setLargeIcon(radioIcon.getBitmap())
+                .setLargeIcon(nowPlayingIcon())
                 .addAction(R.drawable.ic_stop_white_24dp, getString(R.string.action_stop), pendingIntentStop)
                 .addAction(R.drawable.ic_skip_previous_24dp, getString(R.string.action_skip_to_previous), pendingIntentPrevious);
 
@@ -1021,8 +1079,8 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
                         builder.putString(MediaMetadataCompat.METADATA_KEY_TITLE, liveInfo.getTitle());
                         builder.putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentStation.Name); // needed for android-media-controller to show an icon
                     }
-                    builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, radioIcon.getBitmap());
-                    builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, radioIcon.getBitmap());
+                    builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, nowPlayingIcon());
+                    builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, nowPlayingIcon());
                     mediaSession.setMetadata(builder.build());
                 }
 
@@ -1267,7 +1325,10 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
             }
         }
 
-        if (oldLiveInfo == null || !oldLiveInfo.getTitle().equals(liveInfo.getTitle())) {
+        if (oldLiveInfo == null || !TextUtils.equals(oldLiveInfo.getTitle(), liveInfo.getTitle())
+                || !TextUtils.equals(oldLiveInfo.getArtist(), liveInfo.getArtist())
+                || !TextUtils.equals(oldLiveInfo.getTrack(), liveInfo.getTrack())) {
+            requestCover(liveInfo);
             sendBroadCast(PLAYER_SERVICE_META_UPDATE);
             updateNotification();
 

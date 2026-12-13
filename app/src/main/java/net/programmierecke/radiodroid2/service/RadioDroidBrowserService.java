@@ -59,7 +59,7 @@ public class RadioDroidBrowserService extends MediaBrowserServiceCompat {
 
         Intent anIntent = new Intent(this, PlayerService.class);
         anIntent.putExtra(PlayerService.PLAYER_SERVICE_NO_NOTIFICATION_EXTRA, true);
-        startService(anIntent);
+        // Binding creates the player without starting playback while browsing.
 
         playerServiceConnection = new ServiceConnection() {
             @Override
@@ -91,12 +91,17 @@ public class RadioDroidBrowserService extends MediaBrowserServiceCompat {
     public void onDestroy() {
         super.onDestroy();
 
+        LocalBroadcastManager.getInstance(this).unregisterReceiver(playStationFromIdReceiver);
         unbindService(playerServiceConnection);
     }
 
     @Nullable
     @Override
     public BrowserRoot onGetRoot(@NonNull String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
+        if (clientUid != android.os.Process.myUid()
+                && !"com.google.android.projection.gearhead".equals(clientPackageName)) {
+            return null;
+        }
         return radioDroidBrowser.onGetRoot(clientPackageName, clientUid, rootHints);
     }
 

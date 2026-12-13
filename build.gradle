@@ -1,7 +1,7 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 buildscript {
     repositories {
-        jcenter()
+        mavenCentral()
         google()
     }
     dependencies {
@@ -12,9 +12,15 @@ buildscript {
 
 allprojects {
     repositories {
-        jcenter()
         mavenCentral()
         google()
+        maven {
+            url "https://maven.aliyun.com/repository/jcenter"
+            content {
+                includeModule "jp.wasabeef", "picasso-transformations"
+                includeModule "com.github.zawadz88.materialpopupmenu", "material-popup-menu"
+            }
+        }
         maven { url 'https://jitpack.io' }
     }
 }
