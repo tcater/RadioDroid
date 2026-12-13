@@ -2,12 +2,14 @@ package net.programmierecke.radiodroid2.station.live.metadata;
 
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.LruCache;
 
 import com.squareup.picasso.Picasso;
+import com.squareup.picasso.Target;
 
 import net.programmierecke.radiodroid2.station.live.metadata.lastfm.LfmMetadataSearcher;
 
@@ -15,12 +17,11 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
@@ -34,7 +35,7 @@ public final class TrackMetadataSearcher {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final LruCache<String, TrackMetadata> recent = new LruCache<>(2);
-    private final Map<String, Lookup> pending = new HashMap<>();
+    private Lookup current;
 
     public TrackMetadataSearcher(OkHttpClient httpClient, SharedPreferences saved) {
         this.saved = saved;
@@ -51,78 +52,91 @@ public final class TrackMetadataSearcher {
         return attempt >= DELAYS.length ? -1 : Math.max(DELAYS[attempt], cooldown);
     }
 
-    // The phone and media session share a lookup, including its scheduled retries.
+    // The service owns the sole lookup. UI readers never trigger network requests.
+    public Bitmap currentCover(String artist, String track) {
+        if (current == null || !current.artist.equals(artist) || !current.track.equals(track)) return null;
+        return current.image;
+    }
+
+    public void clearCurrent() {
+        Lookup old = current;
+        current = null;
+        if (old == null) return;
+        main.removeCallbacks(old.retryTask);
+        if (old.search != null) old.search.cancel(true);
+        musicBrainz.cancel();
+        if (old.target != null) Picasso.get().cancelRequest(old.target);
+    }
+
     public void fetchTrackMetadata(String apiKey, String artist, String track, TrackMetadataCallback listener) {
+        clearCurrent();
         String key = apiKey == null ? "" : apiKey.trim();
         String id = UUID.nameUUIDFromBytes((artist.trim() + "\n" + track.trim() + "\n" + useLastFm(key))
                 .getBytes(Charset.forName("UTF-8"))).toString();
+        current = new Lookup(id, key, artist, track, listener);
         TrackMetadata cached = recent.get(id);
-        if (cached != null) {
-            listener.onSuccess(cached);
-            return;
-        }
-        Lookup lookup = pending.get(id);
-        if (lookup == null) {
-            lookup = new Lookup(id, key, artist.trim(), track.trim());
-            pending.put(id, lookup);
-            lookup.listeners.add(listener);
-            lookup.start();
-        } else {
-            lookup.listeners.add(listener);
-        }
+        if (cached != null) current.finish(cached);
+        else current.start();
     }
 
     private final class Lookup {
         final String id, key, artist, track;
-        final List<TrackMetadataCallback> listeners = new ArrayList<>();
+        final TrackMetadataCallback listener;
+        final Runnable retryTask = this::start;
         int attempt;
         boolean triedLastFm;
         List<String> candidates = Collections.emptyList();
+        Future<?> search;
+        Target target;
+        Bitmap image;
 
-        Lookup(String id, String key, String artist, String track) {
+        Lookup(String id, String key, String artist, String track, TrackMetadataCallback listener) {
             this.id = id;
             this.key = key;
             this.artist = artist;
             this.track = track;
+            this.listener = listener;
         }
 
         void log(String message) {
             Log.d(TAG, id.substring(0, 8) + " attempt " + (attempt + 1) + ": " + message);
         }
 
-        // Only read UI and service lifecycle state on the main thread.
-        boolean active() {
-            for (int i = listeners.size() - 1; i >= 0; i--) {
-                if (!listeners.get(i).isActive()) listeners.remove(i);
-            }
-            if (!listeners.isEmpty()) return true;
-            pending.remove(id);
-            return false;
-        }
+        boolean active() { return current == this && listener.isActive(); }
 
         void start() {
-            if (active()) worker.execute(this::search);
+            if (!active()) return;
+            String url = attempt == 0 ? saved.getString(id, null) : null;
+            if (url != null) load(Collections.singletonList(url), 0, this::searchIndex);
+            else searchIndex();
         }
 
-        void search() {
-            if (attempt == 0) {
-                String url = saved.getString(id, null);
-                if (url != null && load(url, "saved cover")) return;
-            }
-            try {
-                if (candidates.isEmpty()) candidates = musicBrainz.find(artist, track);
-                log("MusicBrainz candidates: " + candidates.size());
-                for (String url : MusicBrainz.window(candidates, attempt)) {
-                    if (load(url, "Cover Art Archive")) return;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                main.post(() -> finish(null));
+        void searchIndex() {
+            if (!active()) return;
+            if (!candidates.isEmpty()) {
+                tryCovers();
                 return;
-            } catch (IOException | RuntimeException e) {
-                log("search unavailable: " + e.getClass().getSimpleName());
             }
-            main.post(this::fallback);
+            search = worker.submit(() -> {
+                try {
+                    List<String> urls = musicBrainz.find(artist.trim(), track.trim());
+                    main.post(() -> {
+                        if (!active()) return;
+                        candidates = urls;
+                        tryCovers();
+                    });
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (IOException | RuntimeException e) {
+                    log("search unavailable: " + e.getClass().getSimpleName());
+                    main.post(this::fallback);
+                }
+            });
+        }
+
+        void tryCovers() {
+            log("MusicBrainz candidates: " + candidates.size());
+            load(MusicBrainz.window(candidates, attempt), 0, this::fallback);
         }
 
         void fallback() {
@@ -135,12 +149,11 @@ public final class TrackMetadataSearcher {
             lastFm.fetchTrackMetadata(key, artist, track, new TrackMetadataCallback() {
                 @Override public void onFailure(FailureType failure) { main.post(Lookup.this::retry); }
                 @Override public void onSuccess(TrackMetadata data) {
-                    worker.execute(() -> {
-                        for (TrackMetadata.AlbumArt art : data.getAlbumArts()) {
-                            if (art.url != null && art.url.startsWith("https://") && load(art.url, "Last.fm")) return;
-                        }
-                        main.post(Lookup.this::retry);
-                    });
+                    List<String> urls = new ArrayList<>();
+                    for (TrackMetadata.AlbumArt art : data.getAlbumArts()) {
+                        if (art.url != null && art.url.startsWith("https://")) urls.add(art.url);
+                    }
+                    main.post(() -> load(urls, 0, Lookup.this::retry));
                 }
             });
         }
@@ -150,46 +163,59 @@ public final class TrackMetadataSearcher {
             long delay = retryDelay(attempt, candidates.isEmpty() ? musicBrainz.waitMillis() : 0);
             if (delay < 0) {
                 log("no usable artwork");
-                finish(null);
+                listener.onFailure(TrackMetadataCallback.FailureType.UNRECOVERABLE);
                 return;
             }
             log("retry in " + delay + " ms");
             attempt++;
-            main.postDelayed(this::start, delay);
+            main.postDelayed(retryTask, delay);
         }
 
-        boolean load(String url, String source) {
-            try {
-                Bitmap image = Picasso.get().load(url).resize(500, 500).centerInside().onlyScaleDown().get();
-                if (image == null) {
-                    log(source + " returned no image");
-                    return false;
-                }
-                TrackMetadata result = new TrackMetadata();
-                result.cover = image;
-                result.setAlbumArts(Collections.singletonList(
-                        new TrackMetadata.AlbumArt(TrackMetadata.AlbumArtSize.EXTRA_LARGE, url)));
-                // Only keep successful URLs. The image bytes use Picasso's existing disk cache.
-                if (!saved.contains(id) && saved.getAll().size() >= 500) {
-                    saved.edit().remove(saved.getAll().keySet().iterator().next()).apply();
-                }
-                saved.edit().putString(id, url).apply();
-                log(source + " decoded");
-                main.post(() -> finish(result));
-                return true;
-            } catch (IOException | RuntimeException e) {
-                log(source + " download/decode failed: " + e.getClass().getSimpleName());
-                return false;
+        // Picasso downloads asynchronously. A station change detaches the old target
+        // immediately, even if the previous cover server is taking a long time.
+        void load(List<String> urls, int index, Runnable exhausted) {
+            if (!active()) return;
+            if (index >= urls.size()) {
+                exhausted.run();
+                return;
             }
+            String url = urls.get(index);
+            target = new Target() {
+                @Override public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
+                    if (!active() || target != this) return;
+                    target = null;
+                    TrackMetadata result = new TrackMetadata();
+                    result.cover = bitmap;
+                    result.setAlbumArts(Collections.singletonList(
+                            new TrackMetadata.AlbumArt(TrackMetadata.AlbumArtSize.EXTRA_LARGE, url)));
+                    worker.execute(() -> {
+                        if (!saved.contains(id) && saved.getAll().size() >= 500) {
+                            saved.edit().remove(saved.getAll().keySet().iterator().next()).apply();
+                        }
+                        saved.edit().putString(id, url).apply();
+                    });
+                    log("cover decoded from " + from);
+                    finish(result);
+                }
+
+                @Override public void onBitmapFailed(Exception e, Drawable error) {
+                    if (!active() || target != this) return;
+                    target = null;
+                    log("cover failed at index " + index);
+                    load(urls, index + 1, exhausted);
+                }
+
+                @Override public void onPrepareLoad(Drawable placeholder) {}
+            };
+            Picasso.get().load(url).resize(500, 500).centerInside().onlyScaleDown()
+                    .priority(Picasso.Priority.HIGH).into(target);
         }
 
         void finish(TrackMetadata result) {
-            pending.remove(id);
-            if (result != null) recent.put(id, result);
-            for (TrackMetadataCallback listener : listeners) {
-                if (result == null) listener.onFailure(TrackMetadataCallback.FailureType.UNRECOVERABLE);
-                else listener.onSuccess(result);
-            }
+            if (!active()) return;
+            image = result.getCover();
+            recent.put(id, result);
+            listener.onSuccess(result);
         }
     }
 }

@@ -21,6 +21,12 @@ import okhttp3.Response;
 final class MusicBrainz {
     private final OkHttpClient client;
     private volatile long nextRequest;
+    private volatile okhttp3.Call inFlight;
+
+    void cancel() {
+        okhttp3.Call call = inFlight;
+        if (call != null) call.cancel();
+    }
 
     long waitMillis() {
         return Math.max(0, nextRequest - System.nanoTime() / 1000000L);
@@ -70,21 +76,27 @@ final class MusicBrainz {
         if (delay > 0) Thread.sleep(delay);
         Request request = new Request.Builder().url(query).build();
         nextRequest = System.nanoTime() / 1000000L + 1100;
-        try (Response response = client.newCall(request).execute()) {
-            if (response.code() == 429 || response.code() == 503) {
-                long seconds = 60;
-                try {
-                    seconds = Math.max(seconds, Long.parseLong(response.header("Retry-After", "60")));
-                } catch (NumberFormatException ignored) {
-                    // Use a minute if the server supplied a date instead of a delay.
+        inFlight = client.newCall(request);
+        try {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            try (Response response = inFlight.execute()) {
+                if (response.code() == 429 || response.code() == 503) {
+                    long seconds = 60;
+                    try {
+                        seconds = Math.max(seconds, Long.parseLong(response.header("Retry-After", "60")));
+                    } catch (NumberFormatException ignored) {
+                        // Use a minute if the server supplied a date instead of a delay.
+                    }
+                    nextRequest = System.nanoTime() / 1000000L + Math.min(seconds, 86400) * 1000L;
                 }
-                nextRequest = System.nanoTime() / 1000000L + Math.min(seconds, 86400) * 1000L;
+                if (!response.isSuccessful() || response.body() == null) {
+                    android.util.Log.d("RadioDroidArt", "MusicBrainz HTTP " + response.code());
+                    throw new IOException("MusicBrainz unavailable");
+                }
+                return candidates(response.body().string(), artist, track);
             }
-            if (!response.isSuccessful() || response.body() == null) {
-                android.util.Log.d("RadioDroidArt", "MusicBrainz HTTP " + response.code());
-                throw new IOException("MusicBrainz unavailable");
-            }
-            return candidates(response.body().string(), artist, track);
+        } finally {
+            inFlight = null;
         }
     }
 
@@ -138,8 +150,9 @@ final class MusicBrainz {
     }
 
     static List<String> candidates(String json, String artist, String track) {
-        Set<String> preferred = new LinkedHashSet<>();
+        List<String> preferred = new ArrayList<>();
         Set<String> groups = new LinkedHashSet<>();
+        Set<String> otherGroups = new LinkedHashSet<>();
         Set<String> albums = new LinkedHashSet<>();
         Set<String> others = new LinkedHashSet<>();
         JsonObject root = JsonParser.parseString(json).getAsJsonObject();
@@ -167,14 +180,29 @@ final class MusicBrainz {
                         && (!group.has("secondary-types") || group.getAsJsonArray("secondary-types").size() == 0);
                 String url = "https://coverartarchive.org/release/" + id + "/front-500";
                 String groupId = group == null ? "" : value(group, "id");
-                if (album && !groupId.isEmpty() && groups.add(groupId)) preferred.add(url);
+                if (groupId.matches("[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")) {
+                    String front = "https://coverartarchive.org/release-group/" + groupId + "/front-500";
+                    if (album) {
+                        if (groups.add(front)) preferred.add(url);
+                    } else {
+                        otherGroups.add(front);
+                    }
+                }
                 (album ? albums : others).add(url);
             }
         }
-        // Try distinct albums before spending the remaining attempts on other pressings.
-        preferred.addAll(albums);
-        preferred.addAll(others);
-        List<String> urls = new ArrayList<>(preferred);
+        // Interleave album groups with representative editions so one failed endpoint
+        // cannot consume every slot in the first attempt.
+        Set<String> ordered = new LinkedHashSet<>();
+        java.util.Iterator<String> editions = preferred.iterator();
+        for (String group : groups) {
+            ordered.add(group);
+            ordered.add(editions.next());
+        }
+        ordered.addAll(albums);
+        ordered.addAll(otherGroups);
+        ordered.addAll(others);
+        List<String> urls = new ArrayList<>(ordered);
         return urls.subList(0, Math.min(20, urls.size()));
     }
 }

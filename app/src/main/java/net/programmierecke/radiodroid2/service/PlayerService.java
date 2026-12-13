@@ -122,6 +122,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
     private BitmapDrawable radioIcon;
     private Bitmap albumCover;
+    private Target stationIconTarget;
     private int coverGeneration;
 
     private Bitmap nowPlayingIcon() {
@@ -130,6 +131,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
     private void clearCover() {
         coverGeneration++;
+        ((RadioDroidApp) getApplication()).getTrackMetadataSearcher().clearCurrent();
         albumCover = null;
     }
 
@@ -150,6 +152,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
                                 data.getAlbumArts().get(0).url);
                         if (generation != coverGeneration) return;
                         albumCover = data.getCover();
+                        sendBroadCast(PLAYER_SERVICE_META_UPDATE);
                         if (radioPlayer.getPlayState() == PlayState.Playing) updateNotification();
                     }
                 });
@@ -530,6 +533,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
         stop();
 
         clearCover();
+        if (stationIconTarget != null) Picasso.get().cancelRequest(stationIconTarget);
         mediaSession.release();
 
         radioPlayer.destroy();
@@ -649,9 +653,6 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
     }
 
     public void playCurrentStation(final boolean isAlarm) {
-        if (Utils.shouldLoadIcons(itsContext))
-            downloadRadioIcon();
-
         int result = acquireAudioFocus();
         if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             // Start playback.
@@ -660,6 +661,11 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
             clearCover();
             liveInfo = new StreamLiveInfo(null);
             streamInfo = null;
+            if (stationIconTarget != null) Picasso.get().cancelRequest(stationIconTarget);
+            stationIconTarget = null;
+            radioIcon = (BitmapDrawable) ResourcesCompat.getDrawable(getResources(), R.drawable.ic_launcher, null);
+            if (Utils.shouldLoadIcons(itsContext) && currentStation.hasIcon()) downloadRadioIcon();
+            sendBroadCast(PLAYER_SERVICE_META_UPDATE);
 
             acquireWakeLockAndWifiLock();
 
@@ -773,6 +779,8 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
         this.notificationIsActive = false;
 
         clearCover();
+        if (stationIconTarget != null) Picasso.get().cancelRequest(stationIconTarget);
+        stationIconTarget = null;
         liveInfo = new StreamLiveInfo(null);
         streamInfo = null;
 
@@ -788,7 +796,7 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
         stopMeteredConnectionListener();
 
-        //sendBroadCast(PLAYER_SERVICE_STATE_CHANGE);
+        sendBroadCast(PLAYER_SERVICE_META_UPDATE);
     }
 
     private void setMediaPlaybackState(int state) {
@@ -1082,40 +1090,34 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
     private void downloadRadioIcon() {
         final float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 70, getResources().getDisplayMetrics());
 
-        if (!currentStation.hasIcon()) {
-            radioIcon = (BitmapDrawable) ResourcesCompat.getDrawable(getResources(), R.drawable.ic_launcher, null);
-            updateNotification();
-            return;
-        }
+        final DataRadioStation station = currentStation;
+        stationIconTarget = new Target() {
+            @Override
+            public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
+                if (this != stationIconTarget || currentStation != station) return;
+                final boolean useCircularIcons = Utils.useCircularIcons(itsContext);
+                if (!useCircularIcons)
+                    radioIcon = new BitmapDrawable(getResources(), bitmap);
+                else {
+                    // Icon is not circular with this code. So we need to create custom notification view and then use RoundedBitmapDrawable there
+                    RoundedBitmapDrawable rb = RoundedBitmapDrawableFactory.create(getResources(), bitmap);
+                    rb.setCircular(true);
+                    radioIcon = new BitmapDrawable(getResources(), rb.getBitmap());
+                }
+                updateNotification();
+            }
 
-        Picasso.get()
-                .load(currentStation.IconUrl)
-                .resize((int) px, 0)
-                .into(new Target() {
-                    @Override
-                    public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
-                        final boolean useCircularIcons = Utils.useCircularIcons(itsContext);
-                        if (!useCircularIcons)
-                            radioIcon = new BitmapDrawable(getResources(), bitmap);
-                        else {
-                            // Icon is not circular with this code. So we need to create custom notification view and then use RoundedBitmapDrawable there
-                            RoundedBitmapDrawable rb = RoundedBitmapDrawableFactory.create(getResources(), bitmap);
-                            rb.setCircular(true);
-                            radioIcon = new BitmapDrawable(getResources(), rb.getBitmap());
-                        }
-                        updateNotification();
-                    }
+            @Override
+            public void onBitmapFailed(Exception e, Drawable errorDrawable) {
 
-                    @Override
-                    public void onBitmapFailed(Exception e, Drawable errorDrawable) {
+            }
 
-                    }
+            @Override
+            public void onPrepareLoad(Drawable placeHolderDrawable) {
 
-                    @Override
-                    public void onPrepareLoad(Drawable placeHolderDrawable) {
-
-                    }
-                });
+            }
+        };
+        Picasso.get().load(station.IconUrl).resize((int) px, 0).into(stationIconTarget);
     }
 
     private void warnAboutMeteredConnection(PlayerType playerType) {

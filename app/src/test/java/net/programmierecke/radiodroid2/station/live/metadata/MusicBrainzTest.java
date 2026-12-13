@@ -99,4 +99,19 @@ public class MusicBrainzTest {
         assertEquals(Arrays.asList("a"), MusicBrainz.window(Arrays.asList("a"), 2));
         assertTrue(MusicBrainz.window(java.util.Collections.emptyList(), 0).isEmpty());
     }
+
+    @Test public void groupCoverPrecedesIndividualEditionsAndIsDeduplicated() {
+        String group = "\"id\":\"" + BASE + "9\",\"primary-type\"";
+        String album = (release(1, "Album") + "," + release(2, "Album"))
+                .replace("\"primary-type\"", group);
+        List<String> urls = MusicBrainz.candidates(response(album), "David Bowie", "Heroes");
+        assertEquals(Arrays.asList("https://coverartarchive.org/release-group/" + BASE + "9/front-500",
+                ROOT + BASE + "1/front-500", ROOT + BASE + "2/front-500"), urls);
+    }
+
+    @Test public void missingGroupStillAllowsReleaseAndBadGroupIdIsIgnored() {
+        String invalid = release(1, "Album").replace("\"primary-type\"", "\"id\":\"bad\",\"primary-type\"");
+        assertEquals(Arrays.asList(ROOT + BASE + "1/front-500"),
+                MusicBrainz.candidates(response(invalid), "David Bowie", "Heroes"));
+    }
 }

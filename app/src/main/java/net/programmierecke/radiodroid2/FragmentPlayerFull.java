@@ -30,7 +30,6 @@ import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProviders;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import androidx.paging.PagedList;
-import androidx.preference.PreferenceManager;
 import androidx.recyclerview.widget.DividerItemDecoration;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -53,13 +52,10 @@ import net.programmierecke.radiodroid2.station.DataRadioStation;
 import net.programmierecke.radiodroid2.station.StationActions;
 import net.programmierecke.radiodroid2.station.live.ShoutcastInfo;
 import net.programmierecke.radiodroid2.station.live.StreamLiveInfo;
-import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadata;
-import net.programmierecke.radiodroid2.station.live.metadata.TrackMetadataCallback;
 import net.programmierecke.radiodroid2.utils.RefreshHandler;
 import net.programmierecke.radiodroid2.views.RecyclerAwareNestedScrollView;
 import net.programmierecke.radiodroid2.views.TagsView;
 
-import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Observable;
@@ -88,9 +84,11 @@ public class FragmentPlayerFull extends Fragment {
     private TimedUpdateTask timedUpdateTask = new TimedUpdateTask(this);
     private static final int TIMED_UPDATE_INTERVAL = 1000; // 1 second
 
-    private PlayerTrackMetadataCallback trackMetadataCallback;
+    private boolean updating;
     private DataRadioStation artStation;
-    private StreamLiveInfo lastLiveInfoForTrackMetadata = null;
+    private android.graphics.Bitmap displayedCover;
+    private String displayedIcon;
+    private boolean rendered;
 
     private RecordingsManager recordingsManager;
     private java.util.Observer recordingsObserver;
@@ -382,13 +380,8 @@ public class FragmentPlayerFull extends Fragment {
     }
 
     private void startUpdating() {
-        if (!isVisible()) {
-            return;
-        }
-
-        fullUpdate();
-
-        refreshHandler.executePeriodically(timedUpdateTask, TIMED_UPDATE_INTERVAL);
+        if (updating || isHidden() || getView() == null || !isResumed()) return;
+        updating = true;
 
         IntentFilter filter = new IntentFilter();
 
@@ -401,19 +394,17 @@ public class FragmentPlayerFull extends Fragment {
         recordingsManager.getSavedRecordingsObservable().addObserver(recordingsObserver);
 
         favouriteManager.addObserver(favouritesObserver);
+        fullUpdate();
+        refreshHandler.executePeriodically(timedUpdateTask, TIMED_UPDATE_INTERVAL);
     }
 
     private void stopUpdating() {
-        if (getView() == null) {
-            return;
-        }
-
+        if (!updating) return;
+        updating = false;
         refreshHandler.cancel();
-        lastLiveInfoForTrackMetadata = null;
-
-        if (trackMetadataCallback != null) {
-            trackMetadataCallback.cancel();
-        }
+        rendered = false;
+        displayedCover = null;
+        Picasso.get().cancelRequest(artAndInfoPagerAdapter.imageViewArt);
 
         LocalBroadcastManager.getInstance(requireContext()).unregisterReceiver(updateUIReceiver);
 
@@ -450,18 +441,6 @@ public class FragmentPlayerFull extends Fragment {
         DataRadioStation station = Utils.getCurrentOrLastStation(requireContext());
 
         if (station != null) {
-            final ShoutcastInfo shoutcastInfo = PlayerServiceUtil.getShoutcastInfo();
-            // TODO: add some of shoutcast info
-
-            final StreamLiveInfo liveInfo = PlayerServiceUtil.getMetadataLive();
-            String streamTitle = liveInfo.getTitle();
-
-            if (!TextUtils.isEmpty(streamTitle)) {
-                textViewGeneralInfo.setText(streamTitle);
-            } else {
-                textViewGeneralInfo.setText(station.Name);
-            }
-
             Drawable flag = CountryFlagsLoader.getInstance().getFlag(requireContext(), station.CountryCode);
             if (flag != null) {
                 float k = flag.getMinimumWidth() / (float) flag.getMinimumHeight();
@@ -484,7 +463,7 @@ public class FragmentPlayerFull extends Fragment {
             //artAndInfoPagerAdapter.viewTags.setTagSelectionCallback(tagSelectionCallback);
         }
 
-        updateAlbumArt();
+        if (!PlayerServiceUtil.isPlaying()) syncNowPlaying();
         updateRecordings();
         updatePlaybackButtons(PlayerServiceUtil.isPlaying(), PlayerServiceUtil.isRecording());
         updateFavouriteButton();
@@ -546,29 +525,34 @@ public class FragmentPlayerFull extends Fragment {
         }
     }
 
-    private void updateAlbumArt() {
-        DataRadioStation station = PlayerServiceUtil.getCurrentStation();
+    // Refresh on metadata broadcasts and on the existing timer. No network lookup here.
+    private void syncNowPlaying() {
+        DataRadioStation station = Utils.getCurrentOrLastStation(requireContext());
         StreamLiveInfo info = PlayerServiceUtil.getMetadataLive();
-        if (station == artStation && lastLiveInfoForTrackMetadata != null &&
-                TextUtils.equals(lastLiveInfoForTrackMetadata.getArtist(), info.getArtist()) &&
-                TextUtils.equals(lastLiveInfoForTrackMetadata.getTrack(), info.getTrack())) return;
+        String title = info.getTitle();
+        if (TextUtils.isEmpty(title)) title = station == null ? "" : station.Name;
+        if (!TextUtils.equals(textViewGeneralInfo.getText(), title)) textViewGeneralInfo.setText(title);
 
-        if (trackMetadataCallback != null) trackMetadataCallback.cancel();
+        RadioDroidApp app = (RadioDroidApp) requireActivity().getApplication();
+        android.graphics.Bitmap cover = app.getTrackMetadataSearcher()
+                .currentCover(info.getArtist(), info.getTrack());
+        String icon = station != null && station.hasIcon() ? station.IconUrl : null;
+        if (rendered && station == artStation && displayedCover == cover
+                && TextUtils.equals(displayedIcon, icon)) return;
+        rendered = true;
         artStation = station;
-        lastLiveInfoForTrackMetadata = info;
+        displayedCover = cover;
+        displayedIcon = icon;
         ImageView view = artAndInfoPagerAdapter.imageViewArt;
         Picasso.get().cancelRequest(view);
-        view.setImageResource(R.drawable.ic_launcher);
-        if (station == null) return;
-        if (station.hasIcon()) {
-            Picasso.get().load(station.IconUrl).placeholder(R.drawable.ic_launcher)
+        if (cover != null) {
+            view.setImageBitmap(cover);
+        } else if (!TextUtils.isEmpty(icon)) {
+            Picasso.get().load(icon).placeholder(R.drawable.ic_launcher)
                     .error(R.drawable.ic_launcher).into(view);
+        } else {
+            view.setImageResource(R.drawable.ic_launcher);
         }
-        if (!info.hasArtistAndTrack()) return;
-        RadioDroidApp app = (RadioDroidApp) requireActivity().getApplication();
-        String key = PreferenceManager.getDefaultSharedPreferences(app).getString("last_fm_api_key", "");
-        trackMetadataCallback = new PlayerTrackMetadataCallback(this);
-        app.getTrackMetadataSearcher().fetchTrackMetadata(key, info.getArtist(), info.getTrack(), trackMetadataCallback);
     }
 
     private void updateFavouriteButton() {
@@ -588,29 +572,6 @@ public class FragmentPlayerFull extends Fragment {
         @Override
         public void update(Observable o, Object arg) {
             updateFavouriteButton();
-        }
-    }
-
-    private static class PlayerTrackMetadataCallback implements TrackMetadataCallback {
-        private final WeakReference<FragmentPlayerFull> owner;
-
-        PlayerTrackMetadataCallback(FragmentPlayerFull fragment) {
-            owner = new WeakReference<>(fragment);
-        }
-
-        void cancel() { owner.clear(); }
-        @Override public boolean isActive() { return owner.get() != null; }
-
-        @Override public void onFailure(@NonNull FailureType failure) {
-            // The station icon is already displayed.
-        }
-
-        @Override public void onSuccess(@NonNull TrackMetadata data) {
-            FragmentPlayerFull fragment = owner.get();
-            if (fragment == null || fragment.getView() == null) return;
-            ImageView view = fragment.artAndInfoPagerAdapter.imageViewArt;
-            Picasso.get().cancelRequest(view);
-            view.setImageBitmap(data.getCover());
         }
     }
 
@@ -737,6 +698,7 @@ public class FragmentPlayerFull extends Fragment {
             final ShoutcastInfo shoutcastInfo = PlayerServiceUtil.getShoutcastInfo();
 
             if (PlayerServiceUtil.isPlaying()) {
+                fragmentPlayerFull.syncNowPlaying();
                 String networkUsageInfo = Utils.getReadableBytes(PlayerServiceUtil.getTransferredBytes());
                 if (shoutcastInfo != null && shoutcastInfo.bitrate > 0) {
                     networkUsageInfo += " (" + shoutcastInfo.bitrate + " kbps)";
