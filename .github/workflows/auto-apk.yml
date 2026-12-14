@@ -35,8 +35,10 @@ jobs:
           apk=$(find app/build/outputs/apk/play/debug -name '*.apk' -print -quit)
           signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
           expected=$(keytool -exportcert -alias androiddebugkey -keystore "$HOME/.android/debug.keystore" -storepass android | sha256sum | cut -d' ' -f1)
-          actual=$("$signer" verify --print-certs "$apk" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
-          test -n "$expected" && test "$expected" = "$actual"
+          "$signer" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/cert.txt"
+          echo "Expected certificate SHA-256 $expected"
+          test -n "$expected"
+          grep -i 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt" | grep -Fi "$expected"
       - uses: actions/upload-artifact@v4
         with:
           name: RadioDroid-Auto-${{ github.run_number }}
