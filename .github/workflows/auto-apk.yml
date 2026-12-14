@@ -15,7 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '11'
-      - name: Restore optional personal debug signing key
+      - name: Restore personal debug signing key
         env:
           SIGNING_KEY: ${{ secrets.RADIODROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
@@ -25,9 +25,18 @@ jobs:
             printf '%s' "$SIGNING_KEY" | base64 --decode > "$HOME/.android/debug.keystore"
             keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
           else
-            echo "::warning::No signing secret configured. This build uses a temporary debug key."
+            echo "::error::Missing personal signing key"
+            exit 1
           fi
       - run: bash gradlew :app:assemblePlayDebug --stacktrace
+      - name: Verify APK signing certificate
+        run: |
+          set -euo pipefail
+          apk=$(find app/build/outputs/apk/play/debug -name '*.apk' -print -quit)
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          expected=$(keytool -exportcert -alias androiddebugkey -keystore "$HOME/.android/debug.keystore" -storepass android | sha256sum | cut -d' ' -f1)
+          actual=$("$signer" verify --print-certs "$apk" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          test -n "$expected" && test "$expected" = "$actual"
       - uses: actions/upload-artifact@v4
         with:
           name: RadioDroid-Auto-${{ github.run_number }}

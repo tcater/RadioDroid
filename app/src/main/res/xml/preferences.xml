@@ -267,6 +267,11 @@
         search:ignore="true"
         android:key="pref_category_other">
 
+        <Preference android:key="art_export" android:title="@string/art_export"
+            android:summary="@string/art_summary" />
+        <CheckBoxPreference android:key="art_deezer" android:defaultValue="true"
+            android:title="@string/art_deezer" android:summary="@string/art_deezer_desc" />
+
         <EditTextPreference
             android:key="last_fm_api_key"
             android:title="@string/settings_lastfm_api_key"

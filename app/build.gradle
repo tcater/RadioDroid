@@ -101,6 +101,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix ".auto"
+            versionNameSuffix "-auto.9"
             resValue "string", "auto_test_label", "RadioDroid Auto"
         }
         release {

@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.multidex.MultiDexApplication;
 import androidx.preference.PreferenceManager;
+import net.programmierecke.radiodroid2.station.live.metadata.ArtworkDiagnostics;
 
 import com.squareup.picasso.OkHttp3Downloader;
 import com.squareup.picasso.Picasso;
@@ -47,6 +48,8 @@ public class RadioDroidApp extends MultiDexApplication {
 
     private CastHandler castHandler;
 
+    private ArtworkDiagnostics artworkDiagnostics;
+    public ArtworkDiagnostics getArtworkDiagnostics() { return artworkDiagnostics; }
     private TrackMetadataSearcher trackMetadataSearcher;
 
     private ConnectionPool connectionPool;
@@ -86,6 +89,7 @@ public class RadioDroidApp extends MultiDexApplication {
 
         connectionPool = new ConnectionPool();
 
+        artworkDiagnostics = new ArtworkDiagnostics(this);
         rebuildHttpClient();
 
         Picasso.Builder builder = new Picasso.Builder(this);
@@ -114,7 +118,8 @@ public class RadioDroidApp extends MultiDexApplication {
 
         castHandler = new CastHandler();
 
-        trackMetadataSearcher = new TrackMetadataSearcher(httpClient, getSharedPreferences("cover_urls", MODE_PRIVATE));
+        trackMetadataSearcher = new TrackMetadataSearcher(httpClient, getSharedPreferences("cover_urls", MODE_PRIVATE),
+                artworkDiagnostics, PreferenceManager.getDefaultSharedPreferences(this));
 
         recordingsManager.updateRecordingsList();
     }
@@ -128,6 +133,7 @@ public class RadioDroidApp extends MultiDexApplication {
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
+                .addInterceptor(artworkDiagnostics)
                 .addInterceptor(new UserAgentInterceptor("RadioDroid2/" + BuildConfig.VERSION_NAME));
 
         httpClient = builder.build();
@@ -217,6 +223,7 @@ public class RadioDroidApp extends MultiDexApplication {
         }
 
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
+                .addInterceptor(artworkDiagnostics)
                 .addInterceptor(new UserAgentInterceptor("RadioDroid2/" + BuildConfig.VERSION_NAME))
                 .cache(new Cache(cache, Integer.MAX_VALUE));
 

@@ -354,4 +354,10 @@
     <string name="import_playlist_failed">Could not read the playlist. Check the file and try again.</string>
     <string name="import_playlist_empty">No stations found. Choose a RadioDroid M3U export.</string>
     <string name="import_playlist_result">Added %1$d stations. Already saved: %2$d.</string>
+    <string name="art_export">Export artwork diagnostics</string>
+    <string name="art_summary">Save up to 7 days of local listening history, lookup results and connection types to a text file.</string>
+    <string name="art_export_ok">Artwork diagnostics saved</string>
+    <string name="art_export_failed">Could not save artwork diagnostics</string>
+    <string name="art_deezer">Use Deezer as an artwork fallback</string>
+    <string name="art_deezer_desc">Send the artist and song title to Deezer if MusicBrainz and Cover Art Archive cannot provide a cover.</string>
 </resources>

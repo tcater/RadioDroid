@@ -137,11 +137,14 @@ public class PlayerService extends JobIntentService implements RadioPlayer.Playe
 
     private void requestCover(StreamLiveInfo info) {
         clearCover();
-        if (!info.hasArtistAndTrack()) return;
+        if (!info.hasArtistAndTrack()) {
+            ((RadioDroidApp) getApplication()).getArtworkDiagnostics().event("-", "SKIP", "Missing artist or title");
+            return;
+        }
         String key = sharedPref.getString("last_fm_api_key", "");
         final int generation = coverGeneration;
         ((RadioDroidApp) getApplication()).getTrackMetadataSearcher()
-                .fetchTrackMetadata(key, info.getArtist(), info.getTrack(), new TrackMetadataCallback() {
+                .fetchTrackMetadata(key, currentStation == null ? "" : currentStation.Name, info.getArtist(), info.getTrack(), new TrackMetadataCallback() {
                     @Override public boolean isActive() { return generation == coverGeneration; }
                     @Override public void onFailure(FailureType failure) {
                         // Keep the station image.

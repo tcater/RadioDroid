@@ -143,6 +143,14 @@ public class FragmentSettings extends PreferenceFragmentCompat implements Shared
                 }
             });
         } else if (s.equals("pref_category_other")) {
+            Preference export = findPreference("art_export");
+            export.setVisible(Build.VERSION.SDK_INT >= 19);
+            export.setOnPreferenceClickListener(pref -> {
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "RadioDroid-Artwork-" + System.currentTimeMillis() + ".txt");
+                startActivityForResult(intent, EXPORT_ART);
+                return true;
+            });
             findPreference("show_statistics").setOnPreferenceClickListener(new Preference.OnPreferenceClickListener() {
                 @Override
                 public boolean onPreferenceClick(Preference preference) {
@@ -207,9 +215,26 @@ public class FragmentSettings extends PreferenceFragmentCompat implements Shared
     }
     */
 
+    private static final int EXPORT_ART = 8941;
+
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == EXPORT_ART && resultCode == android.app.Activity.RESULT_OK
+                && data != null && data.getData() != null) {
+            ((RadioDroidApp) requireActivity().getApplication()).getArtworkDiagnostics().export(data.getData());
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
+        Preference export = findPreference("art_export");
+        if (export != null && !isToplevel()) {
+            ((RadioDroidApp) requireActivity().getApplication()).getArtworkDiagnostics().readSummary(summary -> {
+                if (isAdded()) export.setSummary(summary + " " + getString(R.string.art_summary));
+            });
+        }
         getPreferenceManager().getSharedPreferences().registerOnSharedPreferenceChangeListener(this);
 
         refreshToolbar();

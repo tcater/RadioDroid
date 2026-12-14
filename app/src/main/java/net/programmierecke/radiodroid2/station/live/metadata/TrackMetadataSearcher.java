@@ -31,13 +31,19 @@ public final class TrackMetadataSearcher {
     private static final long[] DELAYS = {10000, 30000, 60000};
     private final LfmMetadataSearcher lastFm;
     private final MusicBrainz musicBrainz;
-    private final SharedPreferences saved;
+    private final SharedPreferences saved, prefs;
+    private final ArtworkDiagnostics diagnostics;
+    private final DeezerSearch deezer;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final LruCache<String, TrackMetadata> recent = new LruCache<>(2);
     private Lookup current;
 
-    public TrackMetadataSearcher(OkHttpClient httpClient, SharedPreferences saved) {
+    public TrackMetadataSearcher(OkHttpClient httpClient, SharedPreferences saved,
+                                 ArtworkDiagnostics diagnostics, SharedPreferences prefs) {
+        this.diagnostics = diagnostics;
+        this.prefs = prefs;
+        deezer = new DeezerSearch(httpClient.newBuilder().callTimeout(7, TimeUnit.SECONDS).build());
         this.saved = saved;
         lastFm = new LfmMetadataSearcher(httpClient);
         musicBrainz = new MusicBrainz(httpClient.newBuilder().callTimeout(9, TimeUnit.SECONDS)
@@ -65,15 +71,19 @@ public final class TrackMetadataSearcher {
         main.removeCallbacks(old.retryTask);
         if (old.search != null) old.search.cancel(true);
         musicBrainz.cancel();
+        deezer.cancel();
+        old.end("CANCEL", "playback changed");
         if (old.target != null) Picasso.get().cancelRequest(old.target);
     }
 
-    public void fetchTrackMetadata(String apiKey, String artist, String track, TrackMetadataCallback listener) {
+    public void fetchTrackMetadata(String apiKey, String station, String artist, String track, TrackMetadataCallback listener) {
         clearCurrent();
         String key = apiKey == null ? "" : apiKey.trim();
-        String id = UUID.nameUUIDFromBytes((artist.trim() + "\n" + track.trim() + "\n" + useLastFm(key))
+        String id = UUID.nameUUIDFromBytes((artist.trim() + "\n" + track.trim() + "\n" + useLastFm(key)
+                + (prefs.getBoolean("art_deezer", true) ? "" : "-no-deezer"))
                 .getBytes(Charset.forName("UTF-8"))).toString();
         current = new Lookup(id, key, artist, track, listener);
+        diagnostics.event(current.ref, "START", station + " | " + artist + " - " + track);
         TrackMetadata cached = recent.get(id);
         if (cached != null) current.finish(cached);
         else current.start();
@@ -84,7 +94,16 @@ public final class TrackMetadataSearcher {
         final TrackMetadataCallback listener;
         final Runnable retryTask = this::start;
         int attempt;
-        boolean triedLastFm;
+        boolean triedLastFm, triedDeezer, finished;
+        String source = "memory";
+        final long started = android.os.SystemClock.elapsedRealtime();
+        final String ref = UUID.randomUUID().toString().substring(0, 8);
+
+        void end(String kind, String detail) {
+            if (finished) return;
+            finished = true;
+            diagnostics.event(ref, kind, detail + " " + (android.os.SystemClock.elapsedRealtime() - started) + "ms");
+        }
         List<String> candidates = Collections.emptyList();
         Future<?> search;
         Target target;
@@ -99,7 +118,8 @@ public final class TrackMetadataSearcher {
         }
 
         void log(String message) {
-            Log.d(TAG, id.substring(0, 8) + " attempt " + (attempt + 1) + ": " + message);
+            diagnostics.event(ref, "STEP", (attempt + 1) + " " + message);
+            Log.d(TAG, ref + " attempt " + (attempt + 1) + ": " + message);
         }
 
         boolean active() { return current == this && listener.isActive(); }
@@ -141,6 +161,23 @@ public final class TrackMetadataSearcher {
 
         void fallback() {
             if (!active()) return;
+            if (!triedDeezer && prefs.getBoolean("art_deezer", true)) {
+                triedDeezer = true;
+                search = worker.submit(() -> {
+                    try {
+                        List<String> urls = deezer.find(artist, track);
+                        main.post(() -> {
+                            if (!active()) return;
+                            log("Deezer candidates: " + urls.size());
+                            load(urls, 0, this::fallback);
+                        });
+                    } catch (IOException | RuntimeException e) {
+                        log("Deezer unavailable: " + e.getClass().getSimpleName());
+                        main.post(this::fallback);
+                    }
+                });
+                return;
+            }
             if (!useLastFm(key) || triedLastFm) {
                 retry();
                 return;
@@ -162,7 +199,7 @@ public final class TrackMetadataSearcher {
             if (!active()) return;
             long delay = retryDelay(attempt, candidates.isEmpty() ? musicBrainz.waitMillis() : 0);
             if (delay < 0) {
-                log("no usable artwork");
+                end("MISS", "no usable artwork");
                 listener.onFailure(TrackMetadataCallback.FailureType.UNRECOVERABLE);
                 return;
             }
@@ -180,6 +217,9 @@ public final class TrackMetadataSearcher {
                 return;
             }
             String url = urls.get(index);
+            okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(url);
+            String provider = parsed == null ? null : ArtworkDiagnostics.provider(parsed.host());
+            source = provider == null ? "other cover" : provider;
             target = new Target() {
                 @Override public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
                     if (!active() || target != this) return;
@@ -201,7 +241,7 @@ public final class TrackMetadataSearcher {
                 @Override public void onBitmapFailed(Exception e, Drawable error) {
                     if (!active() || target != this) return;
                     target = null;
-                    log("cover failed at index " + index);
+                    log(source + " failed " + index + " " + (e == null ? "" : e.getClass().getSimpleName()));
                     load(urls, index + 1, exhausted);
                 }
 
@@ -213,6 +253,7 @@ public final class TrackMetadataSearcher {
 
         void finish(TrackMetadata result) {
             if (!active()) return;
+            end("HIT", source);
             image = result.getCover();
             recent.put(id, result);
             listener.onSuccess(result);
