@@ -46,11 +46,13 @@ import net.programmierecke.radiodroid2.recording.RecordableListener;
 import net.programmierecke.radiodroid2.station.live.ShoutcastInfo;
 import net.programmierecke.radiodroid2.station.live.StreamLiveInfo;
 import net.programmierecke.radiodroid2.station.live.metadata.StreamMetadataDiagnostics;
+import net.programmierecke.radiodroid2.station.live.metadata.TritonCue;
 
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.PriorityQueue;
 
 import okhttp3.OkHttpClient;
 
@@ -63,6 +65,85 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
 
     private String streamUrl;
     private StreamMetadataDiagnostics.Session streamDiagnostics;
+    // These fields are accessed only on the ExoPlayer application/main thread.
+    private StreamMetadataDiagnostics.Probe cueConnection;
+    private final PriorityQueue<TritonCue> pendingCues =
+            new PriorityQueue<>(11, (left, right) -> left.timestampMs < right.timestampMs ? -1 : (left.timestampMs == right.timestampMs ? 0 : 1));
+    private long cueAnchorMs;
+    private long cueLastPositionMs;
+    private int cueConnectionCount;
+    private final Runnable cueTicker = this::drainSidebandCues;
+
+    private final StreamMetadataDiagnostics.CueListener cueListener =
+            new StreamMetadataDiagnostics.CueListener() {
+                @Override public void onConnection(StreamMetadataDiagnostics.Probe probe) {
+                    playerThreadHandler.post(() -> {
+                        if (player == null || !probe.isActiveFor(streamDiagnostics)) return;
+                        clearSidebandCues();
+                        cueConnection = probe;
+                        long position = Math.max(0, player.getCurrentPosition());
+                        long buffered = Math.max(position, player.getBufferedPosition());
+                        // On reconnect, previously buffered samples can precede the new stream.
+                        cueAnchorMs = cueConnectionCount++ == 0 ? position : buffered;
+                        cueLastPositionMs = position;
+                        streamDiagnostics.event("SBM_TIMELINE", "anchorMs=" + cueAnchorMs
+                                + " playbackMs=" + position + " bufferedMs=" + buffered);
+                    });
+                }
+
+                @Override public void onCue(StreamMetadataDiagnostics.Probe probe, TritonCue cue) {
+                    playerThreadHandler.post(() -> {
+                        if (player == null || probe != cueConnection || !probe.isActiveFor(streamDiagnostics)) return;
+                        if (pendingCues.size() >= 512) {
+                            streamDiagnostics.event("SBM_QUEUE_FULL", "Skipped " + cue.describe());
+                            return;
+                        }
+                        pendingCues.add(cue);
+                        streamDiagnostics.event("SBM_CUE_QUEUED", "playbackMs=" + player.getCurrentPosition()
+                                + " anchorMs=" + cueAnchorMs + " " + cue.describe());
+                        drainSidebandCues();
+                    });
+                }
+
+                @Override public void onClose(StreamMetadataDiagnostics.Probe probe) {
+                    playerThreadHandler.post(() -> {
+                        if (probe == cueConnection) clearSidebandCues();
+                    });
+                }
+            };
+
+    private void clearSidebandCues() {
+        if (playerThreadHandler != null) playerThreadHandler.removeCallbacks(cueTicker);
+        pendingCues.clear();
+        cueConnection = null;
+    }
+
+    private void drainSidebandCues() {
+        playerThreadHandler.removeCallbacks(cueTicker);
+        if (player == null || cueConnection == null || !cueConnection.isActiveFor(streamDiagnostics)) {
+            clearSidebandCues();
+            return;
+        }
+        long position = Math.max(0, player.getCurrentPosition());
+        if (position + 1000 < cueLastPositionMs) {
+            // A media-source reset restarts the relative presentation timeline.
+            cueAnchorMs = position;
+            streamDiagnostics.event("SBM_TIMELINE_RESET", "anchorMs=" + cueAnchorMs);
+        }
+        cueLastPositionMs = position;
+        while (!pendingCues.isEmpty() && pendingCues.peek().timestampMs <= position - cueAnchorMs) {
+            if (!cueConnection.isActiveFor(streamDiagnostics)) {
+                clearSidebandCues();
+                return;
+            }
+            TritonCue cue = pendingCues.poll();
+            streamDiagnostics.event("SBM_CUE_APPLIED", "playbackMs=" + position + " anchorMs=" + cueAnchorMs
+                    + " " + cue.describe());
+            if (cue.hasTrack()) onDataSourceStreamLiveInfo(new StreamLiveInfo(cue.artist, cue.title));
+            // Ad cue points are logged for now; no muting or skipping.
+        }
+        if (!pendingCues.isEmpty()) playerThreadHandler.postDelayed(cueTicker, 250);
+    }
 
     private final DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter();
 
@@ -133,7 +214,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
 
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext());
         if (prefs.getBoolean(StreamMetadataDiagnostics.PREF, false)) {
-            streamDiagnostics = StreamMetadataDiagnostics.get(context).begin(streamUrl, isHls);
+            streamDiagnostics = StreamMetadataDiagnostics.get(context).begin(streamUrl, isHls, cueListener);
         }
         final int retryTimeout = prefs.getInt("settings_retry_timeout", 10);
         final int retryDelay = prefs.getInt("settings_retry_delay", 100);
@@ -253,6 +334,8 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     }
 
     private void endStreamDiagnostics(String reason) {
+        clearSidebandCues();
+        cueConnectionCount = 0;
         if (streamDiagnostics != null) {
             streamDiagnostics.end(reason);
             streamDiagnostics = null;

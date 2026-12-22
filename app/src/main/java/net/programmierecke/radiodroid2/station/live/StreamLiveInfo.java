@@ -7,6 +7,7 @@ import android.text.TextUtils;
 import androidx.annotation.NonNull;
 
 import java.util.Map;
+import java.util.HashMap;
 
 public class StreamLiveInfo implements Parcelable {
 
@@ -24,6 +25,17 @@ public class StreamLiveInfo implements Parcelable {
                 }
             }
         }
+    }
+
+    /** Structured metadata avoids guessing where the artist/title separator belongs. */
+    public StreamLiveInfo(@NonNull String artist, @NonNull String track) {
+        this.artist = artist;
+        this.track = track;
+        this.title = artist + " - " + track;
+        this.rawMetadata = new HashMap<>();
+        this.rawMetadata.put("StreamTitle", title);
+        this.rawMetadata.put("StreamArtist", artist);
+        this.rawMetadata.put("StreamTrack", track);
     }
 
     public @NonNull

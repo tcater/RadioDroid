@@ -97,12 +97,18 @@ public final class StreamMetadataDiagnostics {
                 .query(null).fragment(null).addQueryParameter("sbmid", id).build();
     }
 
-    public Session begin(String streamUrl, boolean hls) {
+    public interface CueListener {
+        void onConnection(Probe probe);
+        void onCue(Probe probe, TritonCue cue);
+        void onClose(Probe probe);
+    }
+
+    public Session begin(String streamUrl, boolean hls, CueListener cueListener) {
         if (!PreferenceManager.getDefaultSharedPreferences(app).getBoolean(PREF, false)) return null;
         HttpUrl url = HttpUrl.parse(streamUrl);
         String name = mount(url);
         String source = name != null ? name : (url != null && url.host().equals("ais-arn.streamguys1.com") ? "StreamGuys ARN" : "other stream");
-        Session session = new Session(this, source, hls);
+        Session session = new Session(this, source, hls, cueListener);
         session.event("START", hls ? "HLS" : "progressive");
         return session;
     }
@@ -154,12 +160,14 @@ public final class StreamMetadataDiagnostics {
         private final String id = UUID.randomUUID().toString().substring(0, 8);
         private final String source;
         private final boolean hls;
+        private final CueListener cueListener;
         private volatile boolean closed;
 
-        Session(StreamMetadataDiagnostics log, String source, boolean hls) {
+        Session(StreamMetadataDiagnostics log, String source, boolean hls, CueListener cueListener) {
             this.log = log;
             this.source = source;
             this.hls = hls;
+            this.cueListener = cueListener;
         }
 
         public void event(String kind, String detail) {
@@ -185,12 +193,16 @@ public final class StreamMetadataDiagnostics {
         private final String id = UUID.randomUUID().toString();
         public final HttpUrl requestUrl;
         private Call call;
-        private boolean closed;
+        private volatile boolean closed;
 
         Probe(Session log, HttpUrl audioUrl, String mount) {
             this.log = log;
             this.mount = mount;
             requestUrl = audioUrl.newBuilder().addQueryParameter("sbmid", id).build();
+        }
+
+        public boolean isActiveFor(Session session) {
+            return log == session && !closed && !log.closed;
         }
 
         public synchronized void connect(OkHttpClient client, HttpUrl finalAudioUrl) {
@@ -201,6 +213,7 @@ public final class StreamMetadataDiagnostics {
                 return;
             }
             log.event("SBM_CONNECT", "Opening metadata endpoint for " + mount);
+            if (log.cueListener != null) log.cueListener.onConnection(this);
             // The event stream is intentionally long-lived. Cancel it when audio closes.
             call = client.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false)
                     .build().newCall(new Request.Builder().url(endpoint).header("Accept", "text/event-stream").build());
@@ -213,9 +226,20 @@ public final class StreamMetadataDiagnostics {
                     try (Response r = response) {
                         log.event("SBM_HTTP", Integer.toString(r.code()));
                         if (!r.isSuccessful() || r.body() == null) return;
+                        SseEventAssembler assembler = new SseEventAssembler();
                         while (!c.isCanceled() && !r.body().source().exhausted()) {
                             String line = r.body().source().readUtf8LineStrict(16384);
-                            if (line.startsWith("data:")) log.event("SBM_EVENT", line.substring(5).trim());
+                            String event = assembler.accept(line);
+                            if (event == null || closed || log.closed) continue;
+                            log.event("SBM_EVENT", event);
+                            try {
+                                TritonCue cue = TritonCue.parse(event);
+                                if (cue != null && cue.isTimedCue() && log.cueListener != null) {
+                                    log.cueListener.onCue(Probe.this, cue);
+                                }
+                            } catch (RuntimeException malformed) {
+                                log.event("SBM_PARSE_ERROR", malformed.getClass().getSimpleName());
+                            }
                         }
                         if (!c.isCanceled()) log.event("SBM_END", "Server closed event stream");
                     } catch (IOException | RuntimeException e) {
@@ -226,8 +250,10 @@ public final class StreamMetadataDiagnostics {
         }
 
         public synchronized void close() {
+            if (closed) return;
             closed = true;
             if (call != null) call.cancel();
+            if (log.cueListener != null) log.cueListener.onClose(this);
         }
     }
 }
