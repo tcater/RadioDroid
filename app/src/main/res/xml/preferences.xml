@@ -267,6 +267,8 @@
         search:ignore="true"
         android:key="pref_category_other">
 
+        <CheckBoxPreference android:key="stream_mute_inserted_ads" android:defaultValue="false"
+            android:title="@string/stream_mute_ads" android:summary="@string/stream_mute_ads_desc" />
         <CheckBoxPreference android:key="stream_metadata_diagnostics" android:defaultValue="false"
             android:title="@string/stream_diag_enabled" android:summary="@string/stream_diag_desc" />
         <Preference android:key="stream_diag_export" android:title="@string/stream_diag_export"

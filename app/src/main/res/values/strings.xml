@@ -354,8 +354,10 @@
     <string name="import_playlist_failed">Could not read the playlist. Check the file and try again.</string>
     <string name="import_playlist_empty">No stations found. Choose a RadioDroid M3U export.</string>
     <string name="import_playlist_result">Added %1$d stations. Already saved: %2$d.</string>
+    <string name="stream_mute_ads">Mute inserted commercial breaks (experimental)</string>
+    <string name="stream_mute_ads_desc">Automatically silence detected inserted ads on supported GOLD and 4CA streams when playing locally. Restart playback to enable. Regular station content is not intentionally muted. No ads are skipped.</string>
     <string name="stream_diag_enabled">Log stream metadata</string>
-    <string name="stream_diag_desc">Restart playback after changing. Saves stream and ad metadata locally and uses Triton track information for GOLD and 4CA when available. No audio is recorded or muted.</string>
+    <string name="stream_diag_desc">Restart playback after changing. Saves stream and ad metadata locally and uses Triton track information for GOLD and 4CA when available. No audio is recorded. Muting is controlled separately.</string>
     <string name="stream_diag_export">Export stream metadata diagnostics</string>
     <string name="stream_diag_export_desc">Save up to seven days of local stream events to a text file.</string>
     <string name="stream_diag_saved">Stream metadata diagnostics saved</string>

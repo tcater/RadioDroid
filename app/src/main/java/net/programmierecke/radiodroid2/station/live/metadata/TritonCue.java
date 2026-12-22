@@ -14,6 +14,7 @@ public final class TritonCue {
     public final String artist;
     public final String title;
     public final String adType;
+    public final String adId;
     public final String cueId;
     public final String duration;
     public final String start;
@@ -34,6 +35,7 @@ public final class TritonCue {
         artist = text(fields, "track_artist_name");
         title = text(fields, "cue_title");
         adType = text(fields, "ad_type");
+        adId = text(fields, "ad_id");
         cueId = text(fields, "cue_id");
         duration = text(fields, "cue_time_duration");
         start = text(fields, "cue_time_start");
@@ -55,6 +57,25 @@ public final class TritonCue {
 
     public boolean hasTrack() {
         return isTimedCue() && "track".equalsIgnoreCase(name) && !artist.isEmpty() && !title.isEmpty();
+    }
+
+    /** Only the dynamically inserted format observed in the GOLD diagnostics.
+     * Its durations are integer milliseconds, unlike named linear ads. */
+    public long insertedAdDurationMs() {
+        if (!isTimedCue() || !"ad".equalsIgnoreCase(name)
+                || !"break".equalsIgnoreCase(adType) || !"Commercial Break".equalsIgnoreCase(title)
+                || !artist.isEmpty() || adId.isEmpty()) return 0;
+        try {
+            long ms = Long.parseLong(duration);
+            return ms >= 1000 && ms <= 120000 ? ms : 0;
+        } catch (NumberFormatException invalid) {
+            return 0;
+        }
+    }
+
+    public boolean endsInsertedAd() {
+        return isTimedCue() && ("track".equalsIgnoreCase(name)
+                || ("ad".equalsIgnoreCase(name) && insertedAdDurationMs() == 0));
     }
 
     public String describe() {

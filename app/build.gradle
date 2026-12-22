@@ -48,7 +48,7 @@ android {
         minSdkVersion 16
         targetSdkVersion 33
 
-        versionCode 98
+        versionCode 99
         versionName "0.86"
 
         multiDexEnabled true
@@ -101,7 +101,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix ".auto"
-            versionNameSuffix "-auto.11"
+            versionNameSuffix "-auto.12"
             resValue "string", "auto_test_label", "RadioDroid Auto"
         }
         release {

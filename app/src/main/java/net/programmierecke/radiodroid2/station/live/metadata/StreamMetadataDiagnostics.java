@@ -39,6 +39,7 @@ import okhttp3.Response;
 /** Opt-in, local-only stream diagnostics. No audio, request headers or full URLs. */
 public final class StreamMetadataDiagnostics {
     public static final String PREF = "stream_metadata_diagnostics";
+    public static final String MUTE_PREF = "stream_mute_inserted_ads";
     private static final long WEEK = 7L * 86400000L;
     private static final int MAX_ROWS = 10000;
     private static final Pattern MOUNT = Pattern.compile("^(ARN_WSFM(?:AAC)?|CAI_4CA(?:AAC)?)(?:_SC|\\.aac|\\.mp3)?$", Pattern.CASE_INSENSITIVE);
@@ -104,11 +105,12 @@ public final class StreamMetadataDiagnostics {
     }
 
     public Session begin(String streamUrl, boolean hls, CueListener cueListener) {
-        if (!PreferenceManager.getDefaultSharedPreferences(app).getBoolean(PREF, false)) return null;
+        boolean logging = PreferenceManager.getDefaultSharedPreferences(app).getBoolean(PREF, false);
         HttpUrl url = HttpUrl.parse(streamUrl);
         String name = mount(url);
         String source = name != null ? name : (url != null && url.host().equals("ais-arn.streamguys1.com") ? "StreamGuys ARN" : "other stream");
-        Session session = new Session(this, source, hls, cueListener);
+        if (!logging && (hls || name == null)) return null;
+        Session session = new Session(this, source, hls, cueListener, logging);
         session.event("START", hls ? "HLS" : "progressive");
         return session;
     }
@@ -160,18 +162,20 @@ public final class StreamMetadataDiagnostics {
         private final String id = UUID.randomUUID().toString().substring(0, 8);
         private final String source;
         private final boolean hls;
+        private final boolean logging;
         private final CueListener cueListener;
         private volatile boolean closed;
 
-        Session(StreamMetadataDiagnostics log, String source, boolean hls, CueListener cueListener) {
+        Session(StreamMetadataDiagnostics log, String source, boolean hls, CueListener cueListener, boolean logging) {
             this.log = log;
             this.source = source;
             this.hls = hls;
+            this.logging = logging;
             this.cueListener = cueListener;
         }
 
         public void event(String kind, String detail) {
-            if (!closed) log.writeEvent(id, source, kind, detail);
+            if (!closed && logging) log.writeEvent(id, source, kind, detail);
         }
 
         public void end(String reason) {
@@ -220,6 +224,7 @@ public final class StreamMetadataDiagnostics {
             call.enqueue(new Callback() {
                 @Override public void onFailure(Call c, IOException e) {
                     if (!c.isCanceled()) log.event("SBM_ERROR", e.getClass().getSimpleName());
+                    close();
                 }
 
                 @Override public void onResponse(Call c, Response response) {
@@ -244,6 +249,8 @@ public final class StreamMetadataDiagnostics {
                         if (!c.isCanceled()) log.event("SBM_END", "Server closed event stream");
                     } catch (IOException | RuntimeException e) {
                         if (!c.isCanceled()) log.event("SBM_ERROR", e.getClass().getSimpleName());
+                    } finally {
+                        close();
                     }
                 }
             });

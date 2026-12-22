@@ -10,6 +10,7 @@ import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -46,6 +47,7 @@ import net.programmierecke.radiodroid2.recording.RecordableListener;
 import net.programmierecke.radiodroid2.station.live.ShoutcastInfo;
 import net.programmierecke.radiodroid2.station.live.StreamLiveInfo;
 import net.programmierecke.radiodroid2.station.live.metadata.StreamMetadataDiagnostics;
+import net.programmierecke.radiodroid2.station.live.metadata.InsertedAdMute;
 import net.programmierecke.radiodroid2.station.live.metadata.TritonCue;
 
 import java.io.IOException;
@@ -72,6 +74,10 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     private long cueAnchorMs;
     private long cueLastPositionMs;
     private int cueConnectionCount;
+    private final InsertedAdMute insertedAdMute = new InsertedAdMute();
+    private boolean muteAllowed;
+    private boolean adAudioMuted;
+    private float restoreVolume;
     private final Runnable cueTicker = this::drainSidebandCues;
 
     private final StreamMetadataDiagnostics.CueListener cueListener =
@@ -112,7 +118,31 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
                 }
             };
 
+    private boolean muteEnabled() {
+        return muteAllowed && context != null && PreferenceManager.getDefaultSharedPreferences(
+                context.getApplicationContext()).getBoolean(StreamMetadataDiagnostics.MUTE_PREF, false);
+    }
+
+    // Player gain only. System/media volume and the live stream itself are unchanged.
+    private void syncAdVolume(String reason) {
+        boolean shouldMute = insertedAdMute.isMuted() && player != null;
+        if (shouldMute == adAudioMuted) return;
+        adAudioMuted = shouldMute;
+        if (player != null) {
+            if (shouldMute) restoreVolume = player.getVolume();
+            player.setVolume(shouldMute ? 0f : restoreVolume);
+        }
+        if (streamDiagnostics != null) streamDiagnostics.event(
+                shouldMute ? "AD_MUTED" : "AD_UNMUTED", reason);
+    }
+
+    private void resetAdMute(String reason) {
+        insertedAdMute.reset();
+        syncAdVolume(reason);
+    }
+
     private void clearSidebandCues() {
+        resetAdMute("sideband cleared");
         if (playerThreadHandler != null) playerThreadHandler.removeCallbacks(cueTicker);
         pendingCues.clear();
         cueConnection = null;
@@ -127,10 +157,13 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
         long position = Math.max(0, player.getCurrentPosition());
         if (position + 1000 < cueLastPositionMs) {
             // A media-source reset restarts the relative presentation timeline.
+            resetAdMute("timeline reset");
             cueAnchorMs = position;
             streamDiagnostics.event("SBM_TIMELINE_RESET", "anchorMs=" + cueAnchorMs);
         }
         cueLastPositionMs = position;
+        boolean enabled = muteEnabled();
+        if (!enabled) resetAdMute("option disabled");
         while (!pendingCues.isEmpty() && pendingCues.peek().timestampMs <= position - cueAnchorMs) {
             if (!cueConnection.isActiveFor(streamDiagnostics)) {
                 clearSidebandCues();
@@ -140,9 +173,17 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
             streamDiagnostics.event("SBM_CUE_APPLIED", "playbackMs=" + position + " anchorMs=" + cueAnchorMs
                     + " " + cue.describe());
             if (cue.hasTrack()) onDataSourceStreamLiveInfo(new StreamLiveInfo(cue.artist, cue.title));
-            // Ad cue points are logged for now; no muting or skipping.
+            if (enabled) {
+                insertedAdMute.onCue(cue, position - cueAnchorMs, SystemClock.elapsedRealtime());
+                syncAdVolume("cue: " + cue.title);
+            }
         }
-        if (!pendingCues.isEmpty()) playerThreadHandler.postDelayed(cueTicker, 250);
+        // Keep ticking even with no queued cues, so missing metadata cannot leave audio muted.
+        insertedAdMute.expire(position - cueAnchorMs, SystemClock.elapsedRealtime());
+        syncAdVolume("ad duration watchdog");
+        if (!pendingCues.isEmpty() || insertedAdMute.isMuted()) {
+            playerThreadHandler.postDelayed(cueTicker, 250);
+        }
     }
 
     private final DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter();
@@ -213,7 +254,9 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
         isHls = Utils.urlIndicatesHlsStream(streamUrl);
 
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext());
-        if (prefs.getBoolean(StreamMetadataDiagnostics.PREF, false)) {
+        muteAllowed = !isAlarm;
+        if (prefs.getBoolean(StreamMetadataDiagnostics.PREF, false)
+                || (muteAllowed && prefs.getBoolean(StreamMetadataDiagnostics.MUTE_PREF, false))) {
             streamDiagnostics = StreamMetadataDiagnostics.get(context).begin(streamUrl, isHls, cueListener);
         }
         final int retryTimeout = prefs.getInt("settings_retry_timeout", 10);
@@ -314,7 +357,12 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     @Override
     public void setVolume(float newVolume) {
         if (player != null) {
-            player.setVolume(newVolume);
+            if (adAudioMuted) {
+                // Preserve audio-focus ducking/volume changes until the ad is over.
+                restoreVolume = newVolume;
+            } else {
+                player.setVolume(newVolume);
+            }
         }
     }
 
@@ -493,6 +541,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     @Override
     public void onPlayerErrorChanged(PlaybackException error) {
         Log.d(TAG, "Player error: ", error);
+        if (error != null) resetAdMute("player error");
         // Stop playing since it is either irrecoverable error in the player or our data source failed to reconnect.
         if (fullStopTask != null) {
             stop();
