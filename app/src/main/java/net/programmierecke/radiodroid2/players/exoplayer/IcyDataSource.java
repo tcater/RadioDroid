@@ -13,6 +13,7 @@ import com.google.android.exoplayer2.upstream.TransferListener;
 
 import net.programmierecke.radiodroid2.station.live.ShoutcastInfo;
 import net.programmierecke.radiodroid2.station.live.StreamLiveInfo;
+import net.programmierecke.radiodroid2.station.live.metadata.StreamMetadataDiagnostics;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -77,6 +78,8 @@ public class IcyDataSource implements HttpDataSource {
     private final IcyDataSourceListener dataSourceListener;
 
     private Request request;
+    private final StreamMetadataDiagnostics.Session diagnostics;
+    private StreamMetadataDiagnostics.Probe sideband;
 
     private ResponseBody responseBody;
     private Map<String, List<String>> responseHeaders;
@@ -91,6 +94,12 @@ public class IcyDataSource implements HttpDataSource {
     public IcyDataSource(@NonNull OkHttpClient httpClient,
                          @NonNull TransferListener listener,
                          @NonNull IcyDataSourceListener dataSourceListener) {
+        this(httpClient, listener, dataSourceListener, null);
+    }
+
+    public IcyDataSource(@NonNull OkHttpClient httpClient, @NonNull TransferListener listener,
+                         @NonNull IcyDataSourceListener dataSourceListener, StreamMetadataDiagnostics.Session diagnostics) {
+        this.diagnostics = diagnostics;
         this.httpClient = httpClient;
         this.transferListener = listener;
         this.dataSourceListener = dataSourceListener;
@@ -120,7 +129,7 @@ public class IcyDataSource implements HttpDataSource {
     private long connect() throws HttpDataSourceException {
         Response response;
         try {
-            response = httpClient.newCall(request).execute();
+            response = openAudioConnection();
         } catch (IOException e) {
             throw new HttpDataSourceException("Unable to connect to " + dataSpec.uri.toString(), e,
                     dataSpec, HttpDataSourceException.TYPE_OPEN);
@@ -149,6 +158,15 @@ public class IcyDataSource implements HttpDataSource {
 
         opened = true;
 
+        if (sideband != null) {
+            try {
+                sideband.connect(httpClient, response.request().url());
+            } catch (RuntimeException e) {
+                diagnostics.event("SBM_ERROR", e.getClass().getSimpleName());
+                sideband.close();
+                sideband = null;
+            }
+        }
         dataSourceListener.onDataSourceConnected();
         transferListener.onTransferStart(this, dataSpec, true);
 
@@ -170,8 +188,30 @@ public class IcyDataSource implements HttpDataSource {
         }
     }
 
+    private Response openAudioConnection() throws IOException {
+        if (diagnostics != null) sideband = diagnostics.probe(request.url());
+        if (sideband == null) return httpClient.newCall(request).execute();
+
+        // If adding a metadata session changes or prevents playback, fall back to the original URL.
+        try {
+            Response candidate = httpClient.newCall(request.newBuilder().url(sideband.requestUrl).build()).execute();
+            if (candidate.isSuccessful()) return candidate;
+            diagnostics.event("SBM_FALLBACK", "Audio HTTP " + candidate.code());
+            candidate.close();
+        } catch (IOException e) {
+            diagnostics.event("SBM_FALLBACK", e.getClass().getSimpleName());
+        }
+        sideband.close();
+        sideband = null;
+        return httpClient.newCall(request).execute();
+    }
+
     @Override
     public void close() throws HttpDataSourceException {
+        if (sideband != null) {
+            sideband.close();
+            sideband = null;
+        }
         if (opened) {
             opened = false;
             transferListener.onTransferEnd(this, dataSpec, true);

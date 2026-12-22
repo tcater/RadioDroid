@@ -28,6 +28,7 @@ import com.google.android.exoplayer2.metadata.Metadata;
 import com.google.android.exoplayer2.metadata.icy.IcyHeaders;
 import com.google.android.exoplayer2.metadata.icy.IcyInfo;
 import com.google.android.exoplayer2.metadata.id3.Id3Frame;
+import com.google.android.exoplayer2.metadata.id3.TextInformationFrame;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
@@ -44,8 +45,10 @@ import net.programmierecke.radiodroid2.players.PlayerWrapper;
 import net.programmierecke.radiodroid2.recording.RecordableListener;
 import net.programmierecke.radiodroid2.station.live.ShoutcastInfo;
 import net.programmierecke.radiodroid2.station.live.StreamLiveInfo;
+import net.programmierecke.radiodroid2.station.live.metadata.StreamMetadataDiagnostics;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -59,6 +62,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     private PlayListener stateListener;
 
     private String streamUrl;
+    private StreamMetadataDiagnostics.Session streamDiagnostics;
 
     private final DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter();
 
@@ -100,6 +104,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
             currentPlaybackTransferredBytes = 0;
         }
 
+        endStreamDiagnostics("new playback");
         this.context = context;
         this.streamUrl = streamUrl;
 
@@ -127,10 +132,13 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
         isHls = Utils.urlIndicatesHlsStream(streamUrl);
 
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext());
+        if (prefs.getBoolean(StreamMetadataDiagnostics.PREF, false)) {
+            streamDiagnostics = StreamMetadataDiagnostics.get(context).begin(streamUrl, isHls);
+        }
         final int retryTimeout = prefs.getInt("settings_retry_timeout", 10);
         final int retryDelay = prefs.getInt("settings_retry_delay", 100);
 
-        DataSource.Factory dataSourceFactory = new RadioDataSourceFactory(httpClient, bandwidthMeter, this, retryTimeout, retryDelay);
+        DataSource.Factory dataSourceFactory = new RadioDataSourceFactory(httpClient, bandwidthMeter, this, retryTimeout, retryDelay, streamDiagnostics);
         // Produces Extractor instances for parsing the media data.
         if (!isHls) {
             audioSource = new ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -156,6 +164,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     @Override
     public void pause() {
         Log.i(TAG, "Pause. Stopping exoplayer.");
+        endStreamDiagnostics("pause");
 
         cancelStopTask();
 
@@ -170,6 +179,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     @Override
     public void stop() {
         Log.i(TAG, "Stopping exoplayer.");
+        endStreamDiagnostics("stop");
 
         cancelStopTask();
 
@@ -242,6 +252,13 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
 
     }
 
+    private void endStreamDiagnostics(String reason) {
+        if (streamDiagnostics != null) {
+            streamDiagnostics.end(reason);
+            streamDiagnostics = null;
+        }
+    }
+
     @Override
     public void onMetadata(@NonNull Metadata metadata) {
         if (BuildConfig.DEBUG) Log.d(TAG, "META: " + metadata);
@@ -251,6 +268,21 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
                 final Metadata.Entry entry = metadata.get(i);
                 if (entry == null) {
                     continue;
+                }
+                if (streamDiagnostics != null) {
+                    long position = player == null ? -1 : player.getCurrentPosition();
+                    String detail = "playbackMs=" + position + " ";
+                    if (entry instanceof IcyInfo) {
+                        IcyInfo info = (IcyInfo) entry;
+                        streamDiagnostics.event("ICY", detail + new String(info.rawMetadata, Charset.forName("UTF-8")));
+                    } else if (entry instanceof TextInformationFrame) {
+                        TextInformationFrame frame = (TextInformationFrame) entry;
+                        streamDiagnostics.event("ID3", detail + frame.id + " " + frame.description + "=" + frame.value);
+                    } else if (entry instanceof Id3Frame) {
+                        streamDiagnostics.event("ID3", detail + ((Id3Frame) entry).id + " " + entry);
+                    } else {
+                        streamDiagnostics.event("METADATA", detail + entry.getClass().getSimpleName());
+                    }
                 }
                 if (entry instanceof IcyInfo) {
                     final IcyInfo icyInfo = ((IcyInfo) entry);

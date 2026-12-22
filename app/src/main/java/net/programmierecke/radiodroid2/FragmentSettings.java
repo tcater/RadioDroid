@@ -28,6 +28,7 @@ import com.bytehamster.lib.preferencesearch.SearchPreference;
 
 import net.programmierecke.radiodroid2.interfaces.IApplicationSelected;
 import net.programmierecke.radiodroid2.proxy.ProxySettingsDialog;
+import net.programmierecke.radiodroid2.station.live.metadata.StreamMetadataDiagnostics;
 
 import static net.programmierecke.radiodroid2.ActivityMain.FRAGMENT_FROM_BACKSTACK;
 
@@ -151,6 +152,14 @@ public class FragmentSettings extends PreferenceFragmentCompat implements Shared
                 startActivityForResult(intent, EXPORT_ART);
                 return true;
             });
+            Preference streamExport = findPreference("stream_diag_export");
+            streamExport.setVisible(Build.VERSION.SDK_INT >= 19);
+            streamExport.setOnPreferenceClickListener(pref -> {
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "RadioDroid-StreamMetadata-" + System.currentTimeMillis() + ".txt");
+                startActivityForResult(intent, EXPORT_STREAM);
+                return true;
+            });
             findPreference("show_statistics").setOnPreferenceClickListener(new Preference.OnPreferenceClickListener() {
                 @Override
                 public boolean onPreferenceClick(Preference preference) {
@@ -216,6 +225,7 @@ public class FragmentSettings extends PreferenceFragmentCompat implements Shared
     */
 
     private static final int EXPORT_ART = 8941;
+    private static final int EXPORT_STREAM = 8942;
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -223,6 +233,9 @@ public class FragmentSettings extends PreferenceFragmentCompat implements Shared
         if (requestCode == EXPORT_ART && resultCode == android.app.Activity.RESULT_OK
                 && data != null && data.getData() != null) {
             ((RadioDroidApp) requireActivity().getApplication()).getArtworkDiagnostics().export(data.getData());
+        } else if (requestCode == EXPORT_STREAM && resultCode == android.app.Activity.RESULT_OK
+                && data != null && data.getData() != null) {
+            StreamMetadataDiagnostics.get(requireContext()).export(data.getData());
         }
     }
 

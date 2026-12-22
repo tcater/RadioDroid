@@ -267,6 +267,10 @@
         search:ignore="true"
         android:key="pref_category_other">
 
+        <CheckBoxPreference android:key="stream_metadata_diagnostics" android:defaultValue="false"
+            android:title="@string/stream_diag_enabled" android:summary="@string/stream_diag_desc" />
+        <Preference android:key="stream_diag_export" android:title="@string/stream_diag_export"
+            android:summary="@string/stream_diag_export_desc" />
         <Preference android:key="art_export" android:title="@string/art_export"
             android:summary="@string/art_summary" />
         <CheckBoxPreference android:key="art_deezer" android:defaultValue="true"
