@@ -28,8 +28,8 @@ jobs:
             echo "::error::Missing personal signing key"
             exit 1
           fi
-      - name: Test Triton cue parsing and ad muting
-        run: bash gradlew :app:testPlayDebugUnitTest --tests '*TritonCueTest' --tests '*InsertedAdMuteTest' --stacktrace
+      - name: Test Triton cue parsing, ad muting and music cache
+        run: bash gradlew :app:testPlayDebugUnitTest --tests '*TritonCueTest' --tests '*InsertedAdMuteTest' --tests '*FillerFramesTest' --tests '*FillerCacheTest' --stacktrace
       - run: bash gradlew :app:assemblePlayDebug --stacktrace
       - name: Verify APK signing certificate
         run: |

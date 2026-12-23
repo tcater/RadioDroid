@@ -91,6 +91,13 @@ public final class StreamMetadataDiagnostics {
         return m.matches() ? m.group(1) : null;
     }
 
+    /** Only progressive stations with recognized, timed sideband metadata are supported. */
+    public static String fillerStation(String streamUrl) {
+        String name = mount(HttpUrl.parse(streamUrl));
+        if (name == null) return null;
+        return name.toUpperCase(Locale.US).replaceFirst("AAC$", "");
+    }
+
     static HttpUrl metadataUrl(HttpUrl finalAudioUrl, String mount, String id) {
         if (finalAudioUrl == null || !finalAudioUrl.host().endsWith(".live.streamtheworld.com")
                 || !mount.equalsIgnoreCase(mount(finalAudioUrl))) return null;

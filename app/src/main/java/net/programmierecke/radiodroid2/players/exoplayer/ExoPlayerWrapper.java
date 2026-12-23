@@ -78,6 +78,8 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     private boolean muteAllowed;
     private boolean adAudioMuted;
     private float restoreVolume;
+    private AdFiller filler;
+    private StreamLiveInfo latestLiveInfo;
     private final Runnable cueTicker = this::drainSidebandCues;
 
     private final StreamMetadataDiagnostics.CueListener cueListener =
@@ -129,19 +131,32 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
         if (shouldMute == adAudioMuted) return;
         adAudioMuted = shouldMute;
         if (player != null) {
-            if (shouldMute) restoreVolume = player.getVolume();
-            player.setVolume(shouldMute ? 0f : restoreVolume);
+            if (shouldMute) {
+                if (filler == null || !filler.isReturning()) restoreVolume = player.getVolume();
+                if (filler != null && fillerEnabled()) filler.startBreak(restoreVolume);
+                player.setVolume(0f);
+            } else {
+                boolean fading = filler != null && filler.endBreak(player, restoreVolume, reason.startsWith("cue:"));
+                if (!fading) player.setVolume(restoreVolume);
+            }
         }
         if (streamDiagnostics != null) streamDiagnostics.event(
                 shouldMute ? "AD_MUTED" : "AD_UNMUTED", reason);
     }
 
+    private boolean fillerEnabled() {
+        return muteEnabled() && PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext())
+                .getBoolean(AdFiller.PREF, false);
+    }
+
     private void resetAdMute(String reason) {
         insertedAdMute.reset();
         syncAdVolume(reason);
+        if (filler != null) filler.stopImmediate();
     }
 
     private void clearSidebandCues() {
+        if (filler != null && cueConnection != null) filler.invalidateCapture();
         resetAdMute("sideband cleared");
         if (playerThreadHandler != null) playerThreadHandler.removeCallbacks(cueTicker);
         pendingCues.clear();
@@ -158,11 +173,16 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
         if (position + 1000 < cueLastPositionMs) {
             // A media-source reset restarts the relative presentation timeline.
             resetAdMute("timeline reset");
+            if (filler != null) filler.invalidateCapture();
             cueAnchorMs = position;
             streamDiagnostics.event("SBM_TIMELINE_RESET", "anchorMs=" + cueAnchorMs);
         }
         cueLastPositionMs = position;
         boolean enabled = muteEnabled();
+        if (filler != null && !fillerEnabled()) {
+            filler.close();
+            filler = null;
+        }
         if (!enabled) resetAdMute("option disabled");
         while (!pendingCues.isEmpty() && pendingCues.peek().timestampMs <= position - cueAnchorMs) {
             if (!cueConnection.isActiveFor(streamDiagnostics)) {
@@ -172,6 +192,7 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
             TritonCue cue = pendingCues.poll();
             streamDiagnostics.event("SBM_CUE_APPLIED", "playbackMs=" + position + " anchorMs=" + cueAnchorMs
                     + " " + cue.describe());
+            if (filler != null) filler.onCue(cue, cueAnchorMs, position);
             if (cue.hasTrack()) onDataSourceStreamLiveInfo(new StreamLiveInfo(cue.artist, cue.title));
             if (enabled) {
                 insertedAdMute.onCue(cue, position - cueAnchorMs, SystemClock.elapsedRealtime());
@@ -263,9 +284,25 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
         final int retryDelay = prefs.getInt("settings_retry_delay", 100);
 
         DataSource.Factory dataSourceFactory = new RadioDataSourceFactory(httpClient, bandwidthMeter, this, retryTimeout, retryDelay, streamDiagnostics);
-        // Produces Extractor instances for parsing the media data.
+        // Only recognized progressive stations with timed sideband metadata can collect filler.
+        String fillerStation = StreamMetadataDiagnostics.fillerStation(streamUrl);
+        if (!isHls && streamDiagnostics != null && fillerStation != null && fillerEnabled()) {
+            filler = new AdFiller(context, playerThreadHandler, fillerStation, streamDiagnostics,
+                    new AdFiller.Metadata() {
+                        @Override public void show(StreamLiveInfo info) {
+                            stateListener.onDataSourceStreamLiveInfo(info);
+                        }
+                        @Override public void restore() {
+                            if (latestLiveInfo != null) stateListener.onDataSourceStreamLiveInfo(latestLiveInfo);
+                        }
+                    });
+        }
         if (!isHls) {
-            audioSource = new ProgressiveMediaSource.Factory(dataSourceFactory)
+            final AdFiller sessionFiller = filler;
+            ProgressiveMediaSource.Factory factory = sessionFiller == null
+                    ? new ProgressiveMediaSource.Factory(dataSourceFactory)
+                    : new ProgressiveMediaSource.Factory(dataSourceFactory, playerId -> new FillerExtractor(sessionFiller.frames));
+            audioSource = factory
                     .setLoadErrorHandlingPolicy(new CustomLoadErrorHandlingPolicy())
                     .createMediaSource(MediaItem.fromUri(Uri.parse(streamUrl)));
             player.setMediaSource(audioSource);
@@ -357,9 +394,10 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     @Override
     public void setVolume(float newVolume) {
         if (player != null) {
-            if (adAudioMuted) {
+            if (adAudioMuted || (filler != null && filler.isReturning())) {
                 // Preserve audio-focus ducking/volume changes until the ad is over.
                 restoreVolume = newVolume;
+                if (filler != null) filler.setVolume(newVolume);
             } else {
                 player.setVolume(newVolume);
             }
@@ -383,6 +421,11 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
 
     private void endStreamDiagnostics(String reason) {
         clearSidebandCues();
+        if (filler != null) {
+            filler.close();
+            filler = null;
+        }
+        latestLiveInfo = null;
         cueConnectionCount = 0;
         if (streamDiagnostics != null) {
             streamDiagnostics.end(reason);
@@ -480,7 +523,8 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
 
     @Override
     public void onDataSourceStreamLiveInfo(StreamLiveInfo streamLiveInfo) {
-        stateListener.onDataSourceStreamLiveInfo(streamLiveInfo);
+        latestLiveInfo = streamLiveInfo;
+        if (filler == null || !filler.isPresenting()) stateListener.onDataSourceStreamLiveInfo(streamLiveInfo);
     }
 
     @Override
@@ -541,7 +585,10 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     @Override
     public void onPlayerErrorChanged(PlaybackException error) {
         Log.d(TAG, "Player error: ", error);
-        if (error != null) resetAdMute("player error");
+        if (error != null) {
+            resetAdMute("player error");
+            if (filler != null) filler.invalidateCapture();
+        }
         // Stop playing since it is either irrecoverable error in the player or our data source failed to reconnect.
         if (fullStopTask != null) {
             stop();

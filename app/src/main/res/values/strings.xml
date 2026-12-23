@@ -356,6 +356,8 @@
     <string name="import_playlist_result">Added %1$d stations. Already saved: %2$d.</string>
     <string name="stream_mute_ads">Mute inserted commercial breaks (experimental)</string>
     <string name="stream_mute_ads_desc">Automatically silence detected inserted ads on supported GOLD and 4CA streams when playing locally. Restart playback to enable. Regular station content is not intentionally muted. No ads are skipped.</string>
+    <string name="stream_fill_ads">Play cached music during muted breaks (experimental)</string>
+    <string name="stream_fill_ads_desc">Replace detected inserted ads with previously played songs from the same supported station. Stores up to 60 minutes locally (160 MB maximum), prefers songs at least 30 minutes old, and falls back to silence when the cache is empty. Restart playback after enabling. Local playback only.</string>
     <string name="stream_diag_enabled">Log stream metadata</string>
     <string name="stream_diag_desc">Restart playback after changing. Saves stream and ad metadata locally and uses Triton track information for GOLD and 4CA when available. No audio is recorded. Muting is controlled separately.</string>
     <string name="stream_diag_export">Export stream metadata diagnostics</string>
