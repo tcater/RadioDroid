@@ -29,6 +29,17 @@ public class FillerCacheTest {
         assertEquals("Other station", cache.take("4CA", NOW + 2).title);
     }
 
+    @Test public void preloadingDoesNotConsumeSongUntilItStarts() throws Exception {
+        FillerCache cache = new FillerCache(temporary.newFolder());
+        assertTrue(cache.store("GOLD", "Artist", "Prepared", NOW - 2700000, clip(), NOW));
+        FillerCache.Song prepared = cache.select("GOLD", NOW);
+        assertNotNull(prepared);
+        assertEquals("Prepared", cache.select("GOLD", NOW + 1).title);
+        assertTrue(cache.markUsed(prepared, NOW + 1));
+        assertFalse(cache.markUsed(prepared, NOW + 2));
+        assertNull(cache.select("GOLD", NOW + 2));
+    }
+
     @Test public void expiresFilesAndRejectsFutureOrExpiredRecordings() throws Exception {
         File dir = temporary.newFolder();
         FillerCache cache = new FillerCache(dir);
