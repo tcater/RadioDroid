@@ -81,6 +81,9 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
     private AdFiller filler;
     private StreamLiveInfo latestLiveInfo;
     private final Runnable cueTicker = this::drainSidebandCues;
+    private Runnable liveMuteRamp;
+    private static final int AD_PRELOAD_MS = 4000;
+    private static final int LIVE_FADE_OUT_MS = 120;
 
     private final StreamMetadataDiagnostics.CueListener cueListener =
             new StreamMetadataDiagnostics.CueListener() {
@@ -134,14 +137,42 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
             if (shouldMute) {
                 if (filler == null || !filler.isReturning()) restoreVolume = player.getVolume();
                 if (filler != null && fillerEnabled()) filler.startBreak(restoreVolume);
-                player.setVolume(0f);
+                muteLive(reason.startsWith("early cue:"));
             } else {
+                cancelLiveMuteRamp();
                 boolean fading = filler != null && filler.endBreak(player, restoreVolume, reason.startsWith("cue:"));
                 if (!fading) player.setVolume(restoreVolume);
             }
         }
         if (streamDiagnostics != null) streamDiagnostics.event(
                 shouldMute ? "AD_MUTED" : "AD_UNMUTED", reason);
+    }
+
+    private void cancelLiveMuteRamp() {
+        if (liveMuteRamp != null && playerThreadHandler != null)
+            playerThreadHandler.removeCallbacks(liveMuteRamp);
+        liveMuteRamp = null;
+    }
+
+    private void muteLive(boolean early) {
+        cancelLiveMuteRamp();
+        if (!early) {
+            player.setVolume(0f);
+            return;
+        }
+        final ExoPlayer live = player;
+        final float startingGain = live.getVolume();
+        final long started = SystemClock.elapsedRealtime();
+        liveMuteRamp = new Runnable() {
+            @Override public void run() {
+                if (player != live || !adAudioMuted) return;
+                float progress = Math.min(1f, (SystemClock.elapsedRealtime() - started) / (float) LIVE_FADE_OUT_MS);
+                live.setVolume(Math.min(startingGain, restoreVolume) * (1f - progress));
+                if (progress < 1f) playerThreadHandler.postDelayed(this, 20);
+                else liveMuteRamp = null;
+            }
+        };
+        liveMuteRamp.run();
     }
 
     private boolean fillerEnabled() {
@@ -197,13 +228,33 @@ public class ExoPlayerWrapper implements PlayerWrapper, IcyDataSource.IcyDataSou
             if (enabled) {
                 insertedAdMute.onCue(cue, position - cueAnchorMs, SystemClock.elapsedRealtime());
                 syncAdVolume("cue: " + cue.title);
+                // Never let an early fade remain audible at the real ad boundary.
+                if (adAudioMuted && cue.insertedAdDurationMs() > 0 && liveMuteRamp != null) muteLive(false);
             }
         }
         // Keep ticking even with no queued cues, so missing metadata cannot leave audio muted.
         insertedAdMute.expire(position - cueAnchorMs, SystemClock.elapsedRealtime());
         syncAdVolume("ad duration watchdog");
+        // The audio/metadata timeline remains intact. Look ahead only for a positively
+        // identified inserted commercial, without advancing normal track/end cues.
+        long delay = 250;
+        if (enabled && filler != null && !insertedAdMute.isMuted()) {
+            TritonCue upcoming = pendingCues.peek();
+            long lead = upcoming == null ? Long.MAX_VALUE : upcoming.timestampMs - (position - cueAnchorMs);
+            if (upcoming != null && upcoming.insertedAdDurationMs() > 0 && lead > 0 && lead <= AD_PRELOAD_MS) {
+                filler.prepareBreak();
+                if (player.isPlaying() && insertedAdMute.beginEarly(upcoming,
+                        position - cueAnchorMs, SystemClock.elapsedRealtime())) {
+                    streamDiagnostics.event("AD_PREMUTE", "leadMs=" + lead + " " + upcoming.describe());
+                    syncAdVolume("early cue: " + upcoming.title);
+                } else {
+                    // Tighten the ticker only near an imminent commercial boundary.
+                    delay = Math.min(delay, Math.max(20, lead - InsertedAdMute.EARLY_LEAD_MS));
+                }
+            } else filler.cancelPreparation();
+        }
         if (!pendingCues.isEmpty() || insertedAdMute.isMuted()) {
-            playerThreadHandler.postDelayed(cueTicker, 250);
+            playerThreadHandler.postDelayed(cueTicker, delay);
         }
     }
 
