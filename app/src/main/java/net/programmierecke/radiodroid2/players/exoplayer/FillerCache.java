@@ -130,20 +130,28 @@ final class FillerCache {
     }
 
     /** Prefer unused songs 30–60 minutes old, then younger unused songs. Never repeat a clip. */
-    Song take(String station, long now) {
+    Song select(String station, long now) {
         Song selected = null;
         for (Song song : prune(now)) {
             if (!station.equals(song.station) || song.used != 0) continue;
             if (selected == null || (now - song.recorded >= PREFERRED_AGE
                     && now - selected.recorded < PREFERRED_AGE)) selected = song;
         }
-        if (selected != null) {
-            try {
-                Properties p = load(selected.info);
-                p.setProperty("used", Long.toString(now));
-                if (!writeInfo(selected.info, p)) return null;
-            } catch (IOException | RuntimeException failed) { return null; }
-        }
         return selected;
+    }
+
+    /** Selection alone is not consumption: a prepared song may never be heard. */
+    boolean markUsed(Song song, long now) {
+        try {
+            Properties p = load(song.info);
+            if (!"0".equals(p.getProperty("used", "0"))) return false;
+            p.setProperty("used", Long.toString(now));
+            return writeInfo(song.info, p);
+        } catch (IOException | RuntimeException failed) { return false; }
+    }
+
+    Song take(String station, long now) {
+        Song selected = select(station, now);
+        return selected != null && markUsed(selected, now) ? selected : null;
     }
 }
