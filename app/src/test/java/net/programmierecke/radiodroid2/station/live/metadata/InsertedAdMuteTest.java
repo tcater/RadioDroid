@@ -57,6 +57,24 @@ public class InsertedAdMuteTest {
         assertFalse(m.isMuted());
     }
 
+    @Test public void earlyFadeOnlyForImminentInsertedAdsAndDoesNotAdvanceOtherCues() {
+        InsertedAdMute m = new InsertedAdMute();
+        TritonCue ad = inserted(10000, 15000);
+        assertFalse(m.beginEarly(ad, 9649, 9649));
+        assertFalse(m.isMuted());
+        m.onCue(ad, 9649, 9649); // ordinary cue application must still wait
+        assertFalse(m.isMuted());
+        assertTrue(m.beginEarly(ad, 9650, 9650));
+        assertTrue(m.isMuted());
+        assertFalse(m.beginEarly(ad, 9800, 9800));
+        m.onCue(ad, 10000, 10000);
+        m.expire(25999, 25999);
+        assertTrue(m.isMuted());
+        m.expire(26000, 26000);
+        assertFalse(m.isMuted());
+        assertFalse(m.beginEarly(cue(30000, "track", "\"cue_title\":\"Song\",\"track_artist_name\":\"Artist\""), 29700, 29700));
+    }
+
     @Test public void trackCueAndSessionResetRestoreAudio() {
         InsertedAdMute m = new InsertedAdMute();
         TritonCue ad = inserted(0, 15000);
