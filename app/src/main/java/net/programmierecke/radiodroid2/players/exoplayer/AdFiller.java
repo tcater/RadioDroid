@@ -159,12 +159,19 @@ final class AdFiller {
         loading = true;
         final int token = generation;
         IO.execute(() -> {
-            FillerCache.Song song = cache.select(station, System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            FillerCache.Selection selection = cache.selectWithStats(station, now);
+            FillerCache.Song song = selection.song;
+            event("FILLER_CACHE_SELECTION", "total=" + selection.total
+                    + " stationTracks=" + selection.available + " unused=" + selection.unused
+                    + " bytes=" + selection.bytes + " capacityBytes=" + FillerCache.MAX_BYTES
+                    + (song == null ? " selected=none" : " ageMs=" + (now - song.recorded)
+                    + " reused=" + (song.used != 0)));
             handler.post(() -> {
                 if (closed || token != generation || (!active && !preparing)) return;
                 loading = false;
                 if (song == null) {
-                    if (active && playback == null) event("FILLER_EMPTY", "No unused confirmed track; keeping live audio muted");
+                    if (active && playback == null) event("FILLER_EMPTY", "No confirmed track for this station; keeping live audio muted");
                     return;
                 }
                 prepare(song);
@@ -195,6 +202,7 @@ final class AdFiller {
                     if (standby == secondary) {
                         failedStandby(song);
                     } else if (playback == secondary && active) {
+                        IO.execute(() -> cache.remove(song));
                         currentEnded();
                     } else if (outgoing == secondary) {
                         releaseOutgoing();
@@ -212,8 +220,8 @@ final class AdFiller {
 
     private void failedStandby(FillerCache.Song song) {
         releaseStandby();
-        // Skip a broken cache entry rather than continually trying to decode it.
-        IO.execute(() -> cache.markUsed(song, System.currentTimeMillis()));
+        // Remove a broken entry so reuse cannot repeatedly select it.
+        IO.execute(() -> cache.remove(song));
         attempted = false;
         requestStandby();
     }

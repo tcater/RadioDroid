@@ -16,12 +16,15 @@ import java.util.UUID;
 
 /** Private disk cache of completed, confirmed music clips. All I/O runs on the filler worker. */
 final class FillerCache {
-    static final long MAX_AGE = 60 * 60 * 1000L;
-    static final long PREFERRED_AGE = 30 * 60 * 1000L;
     static final long MAX_BYTES = 160 * 1024 * 1024L;
     private final File directory;
+    private final long maxBytes;
 
-    FillerCache(File directory) { this.directory = directory; }
+    FillerCache(File directory) { this(directory, MAX_BYTES); }
+    FillerCache(File directory, long maxBytes) {
+        this.directory = directory;
+        this.maxBytes = maxBytes;
+    }
 
     static final class Song {
         final File audio, info;
@@ -55,7 +58,7 @@ final class FillerCache {
         } finally { temp.delete(); }
     }
 
-    private void remove(Song song) { song.audio.delete(); song.info.delete(); }
+    void remove(Song song) { song.audio.delete(); song.info.delete(); }
 
     List<Song> prune(long now) {
         directory.mkdirs();
@@ -74,7 +77,7 @@ final class FillerCache {
                 Song song = new Song(audio, info, p);
                 if (!audio.isFile() || audio.length() <= 0 || song.station.isEmpty()
                         || song.artist.isEmpty() || song.title.isEmpty() || song.durationMs < 20000
-                        || song.recorded > now || now - song.recorded >= MAX_AGE) {
+                        || song.recorded <= 0 || song.recorded > now) {
                     remove(song);
                     continue;
                 }
@@ -89,7 +92,7 @@ final class FillerCache {
         Collections.sort(songs, (left, right) -> left.recorded < right.recorded ? -1 : left.recorded == right.recorded ? 0 : 1);
         long total = 0;
         for (Song song : songs) total += song.audio.length();
-        while (!songs.isEmpty() && total > MAX_BYTES) {
+        while (!songs.isEmpty() && total > maxBytes) {
             Song song = songs.remove(0);
             total -= song.audio.length();
             remove(song);
@@ -98,8 +101,8 @@ final class FillerCache {
     }
 
     boolean store(String station, String artist, String title, long recorded, FillerFrames.Clip clip, long now) {
+        if (recorded <= 0 || recorded > now || clip == null) return false;
         List<Song> songs = prune(now);
-        if (recorded > now || now - recorded >= MAX_AGE || clip == null) return false;
         String key = (station + "\n" + artist + "\n" + title).toLowerCase(Locale.ROOT);
         for (Song song : songs) if (song.key().equals(key)) return false;
         String id = UUID.randomUUID().toString();
@@ -129,22 +132,50 @@ final class FillerCache {
         }
     }
 
-    /** Prefer unused songs 30–60 minutes old, then younger unused songs. Never repeat a clip. */
-    Song select(String station, long now) {
-        Song selected = null;
-        for (Song song : prune(now)) {
-            if (!station.equals(song.station) || song.used != 0) continue;
-            if (selected == null || (now - song.recorded >= PREFERRED_AGE
-                    && now - selected.recorded < PREFERRED_AGE)) selected = song;
+    static final class Selection {
+        final Song song;
+        final int total, available, unused;
+        final long bytes;
+        Selection(Song song, int total, int available, int unused, long bytes) {
+            this.song = song;
+            this.total = total;
+            this.available = available;
+            this.unused = unused;
+            this.bytes = bytes;
         }
-        return selected;
+    }
+
+    /** Oldest unused entry first; if none remain, least recently used.
+     *  Entries are retained until the byte limit is reached, independent of age. */
+    Selection selectWithStats(String station, long now) {
+        List<Song> songs = prune(now);
+        Song oldestUnused = null, leastRecentlyUsed = null;
+        int available = 0, unused = 0;
+        long bytes = 0;
+        for (Song song : songs) {
+            bytes += song.audio.length();
+            if (!station.equals(song.station)) continue;
+            available++;
+            if (song.used == 0) {
+                unused++;
+                if (oldestUnused == null) oldestUnused = song;
+            } else if (leastRecentlyUsed == null || song.used < leastRecentlyUsed.used) {
+                leastRecentlyUsed = song;
+            }
+        }
+        return new Selection(oldestUnused != null ? oldestUnused : leastRecentlyUsed,
+                songs.size(), available, unused, bytes);
+    }
+
+    Song select(String station, long now) {
+        return selectWithStats(station, now).song;
     }
 
     /** Selection alone is not consumption: a prepared song may never be heard. */
     boolean markUsed(Song song, long now) {
         try {
             Properties p = load(song.info);
-            if (!"0".equals(p.getProperty("used", "0"))) return false;
+            if (now <= 0) return false;
             p.setProperty("used", Long.toString(now));
             return writeInfo(song.info, p);
         } catch (IOException | RuntimeException failed) { return false; }
